@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -38,6 +38,17 @@ const ARTIKEL = {
   revision: 1,
 };
 
+async function warteAuf(url, versuche = 80) {
+  for (let i = 0; i < versuche; i++) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return true;
+    } catch { /* noch nicht da */ }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
 /**
  * Ein kompletter Durchlauf. `files`: nur das lokale MDX. `github`: zusaetzlich
  * ein Commit ueber die (gefaelschte) GitHub-API, mit genau demselben Inhalt.
@@ -50,17 +61,6 @@ const commits = [];
 let postsDir;
 let fake;
 let server;
-
-async function warteAuf(url, versuche = 80) {
-  for (let i = 0; i < versuche; i++) {
-    try {
-      const r = await fetch(url);
-      if (r.ok) return true;
-    } catch { /* noch nicht da */ }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-}
 
 try {
   postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-e2e-'));
@@ -172,6 +172,10 @@ try {
   }
   assert.match(seite, /Trademark research: the first step/, 'Beitrag wird nicht ausgeliefert');
   assert.match(seite, /Research comes before filing/, 'Inhalt fehlt');
+  // Der Canonical kommt aus SITE_URL, nicht aus der Beispiel-Domain example.com
+  // in public/data/settings/site-config.json.
+  const canonical = seite.match(/<link rel="canonical" href="([^"]+)"/)?.[1];
+  assert.equal(canonical, `${SITE}/blog/trademark-research-first-step`, `Canonical ist ${canonical}, erwartet SITE_URL`);
 
   // Die Vorlagen-Funktionen muessen den Beitrag ebenfalls kennen.
   const rss = await (await fetch(`${SITE}/rss.xml`)).text();
@@ -205,5 +209,99 @@ try {
 }
 }
 
+/**
+ * Negativfall in einem leeren Arbeitsordner, damit im Repo nichts geschrieben
+ * wird: site-config.json ohne locale, navItems, social und features, kein
+ * POSTS_DIR, und ein Admin speichert die Einstellungen.
+ */
+async function ohneDaten(PORT) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  let ordner;
+  let server;
+  let log = '';
+
+  try {
+    ordner = await mkdtemp(path.join(tmpdir(), 'anycms-astro-leer-'));
+    await mkdir(path.join(ordner, 'public/data/settings'), { recursive: true });
+    await writeFile(
+      path.join(ordner, 'public/data/settings/site-config.json'),
+      JSON.stringify({ title: 'Leer', description: 'Ohne Pflichtfelder', url: 'https://example.com' }),
+    );
+    // Platzhalter für src/data/site-config.ts: Speichern darf ihn nicht anfassen.
+    const quelle = path.join(ordner, 'src/data/site-config.ts');
+    await mkdir(path.dirname(quelle), { recursive: true });
+    const platzhalter = '// darf sich nicht ändern';
+    await writeFile(quelle, platzhalter);
+
+    const env = {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(PORT),
+      SITE_URL: SITE,
+      ARTICLE_STORE: '',
+      ADMIN_EMAIL: 'admin@example.com',
+      ADMIN_PASS: 'e2e-pass',
+    };
+    delete env.POSTS_DIR;
+    server = spawn(process.execPath, [path.resolve('dist/server/entry.mjs')], {
+      cwd: ordner,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stdout.on('data', (d) => { log += d; });
+    server.stderr.on('data', (d) => { log += d; });
+
+    assert.ok(await warteAuf(`${SITE}/health`), 'Astro-Server ist nicht hochgekommen');
+
+    const start = await fetch(`${SITE}/`);
+    assert.equal(start.status, 200, `Startseite ergab ${start.status} bei unvollständiger site-config.json`);
+    const canonical = (await start.text()).match(/<link rel="canonical" href="([^"]+)"/)?.[1];
+    assert.equal(canonical, `${SITE}/`, `Canonical ist ${canonical}, erwartet SITE_URL`);
+
+    const blog = await fetch(`${SITE}/blog`);
+    assert.equal(blog.status, 200, `/blog ergab ${blog.status} bei unvollständiger site-config.json`);
+    assert.match(await blog.text(), /No blog posts yet\./, 'Ohne POSTS_DIR ist /blog nicht leer');
+
+    // Admin speichert die Einstellungen: nur die JSON ändert sich.
+    // Ohne security.allowedDomains ignoriert Astro den Host-Header und prüft
+    // den Formular-Origin gegen http://localhost (Admin hinter Proxy ist ein
+    // eigenes Paket). Deshalb beide Origins versuchen.
+    let anmeldung;
+    for (const origin of [SITE, 'http://localhost']) {
+      anmeldung = await fetch(`${SITE}/admin/login`, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { Origin: origin },
+        body: new URLSearchParams({ email: 'admin@example.com', password: 'e2e-pass' }),
+      });
+      if (anmeldung.status !== 403) break;
+    }
+    const keks = anmeldung.headers.getSetCookie()
+      .find((c) => c.startsWith('admin-session='))?.split(';')[0];
+    assert.ok(keks, `Admin-Login ohne Session-Cookie (Status ${anmeldung.status})`);
+    const speichern = await fetch(`${SITE}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: keks },
+      body: JSON.stringify({ siteName: 'Gespeichert' }),
+    });
+    assert.equal(speichern.status, 200, `POST /api/settings ergab ${speichern.status}`);
+    assert.equal(await readFile(quelle, 'utf8'), platzhalter, 'POST /api/settings hat src/data/site-config.ts überschrieben');
+    const gespeichert = JSON.parse(await readFile(path.join(ordner, 'public/data/settings/site-config.json'), 'utf8'));
+    assert.equal(gespeichert.title, 'Gespeichert', 'Einstellungen landen nicht in site-config.json');
+
+    assert.doesNotMatch(log, /Cannot read properties of undefined/, `Server-Log: ${log}`);
+    console.log('E2E ohne Daten bestanden: Startseite und /blog 200 trotz unvollständiger site-config.json, Canonical aus SITE_URL, Speichern lässt site-config.ts unverändert');
+  } finally {
+    // Unter Windows sperrt der laufende Prozess seinen Arbeitsordner.
+    if (server && server.exitCode === null) {
+      const beendet = new Promise((r) => server.once('exit', r));
+      server.kill();
+      await beendet;
+    }
+    if (ordner) await rm(ordner, { recursive: true, force: true });
+  }
+}
+
 await lauf('files', 4399);
 await lauf('github', 4397);
+await ohneDaten(4395);

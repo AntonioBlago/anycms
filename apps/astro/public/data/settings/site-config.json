@@ -1,0 +1,14 @@
+{
+  "title": "My Blog",
+  "description": "A blog powered by anyCMS",
+  "url": "https://example.com",
+  "author": "",
+  "authorEmail": "",
+  "authorWebsite": "",
+  "locale": "en_US",
+  "ogImage": "/og-image.png",
+  "navItems": [{ "label": "Home", "href": "/" }, { "label": "Blog", "href": "/blog" }],
+  "social": {},
+  "features": { "darkMode": true, "rss": true },
+  "gaId": ""
+}

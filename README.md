@@ -341,11 +341,16 @@ it back. So the tags are yours to render. Rules and pitfalls:
 
 ## Tested
 
+Node 22 and Python 3.12, from a fresh clone. The CI
+(`.github/workflows/ci.yml`) runs the same chain on every pull request and on
+`main`, all but the WordPress line. Build the connector first; the Astro and
+Next.js apps import it.
+
 ```bash
-cd packages/ai-automation-connector && npm install && npm run build && npm test
-cd apps/astro     && npm install && npm run build && node test/e2e.mjs
-cd apps/nextjs    && npm install && npm run build && node test/e2e.mjs
-cd apps/flask     && pip install -r requirements.txt && python test_e2e.py
+cd packages/ai-automation-connector && npm ci && npm run build && npm test
+cd apps/astro     && npm ci && npm run build && node test/e2e.mjs
+cd apps/nextjs    && npm ci && npm run build && node test/e2e.mjs
+cd apps/flask     && pip install -r requirements.txt && python test_e2e.py && python test_store.py
 cd apps/wordpress && php test_signature.php
 ```
 

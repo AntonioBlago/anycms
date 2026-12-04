@@ -1,0 +1,70 @@
+# Jeder Job läuft auf einem frischen Checkout, also genau auf dem, was eine
+# Kundin klont. Lokale, ignorierte Dateien fallen hier sofort auf.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  connector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Connector bauen und testen
+        working-directory: packages/ai-automation-connector
+        run: npm ci && npm run build && npm test
+
+  app:
+    name: ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [astro, nextjs]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Connector bauen (Voraussetzung für die App)
+        working-directory: packages/ai-automation-connector
+        run: npm ci && npm run build
+      - name: App bauen
+        working-directory: apps/${{ matrix.app }}
+        run: npm ci && npm run build
+      - name: End-to-End
+        working-directory: apps/${{ matrix.app }}
+        run: node test/e2e.mjs
+
+  flask:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installieren und testen
+        working-directory: apps/flask
+        run: |
+          pip install -r requirements.txt
+          python test_e2e.py
+          python test_store.py
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Keine privaten Mailadressen in ausgelieferten Beispieldaten
+        run: |
+          ! git grep -nE '[A-Za-z0-9._%+-]+@(gmail|googlemail|outlook|hotmail|yahoo|icloud|gmx|web)\.' -- 'apps/*/public/**' 'apps/*/src/data/**'
+      - name: Keine Inhalte der Template-Marke in den Beispieldaten
+        run: |
+          ! git grep -niE 'apatero' -- 'apps/*/public/data/**' 'apps/*/src/data/**'
