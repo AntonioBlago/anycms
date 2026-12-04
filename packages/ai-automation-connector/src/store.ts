@@ -51,7 +51,7 @@ export interface Store {
   liste(): Promise<ArtikelKopf[]>;
   lesen(urlPfad: string): Promise<ArtikelEintrag | null>;
   /** For diagnostics and the README: which backend is actually in use. */
-  readonly art: 'files' | 'postgres';
+  readonly art: 'files' | 'postgres' | 'github';
 }
 
 let gewaehlt: Store | null = null;
@@ -70,7 +70,22 @@ export async function getStore(): Promise<Store> {
   const hatDb = Boolean(process.env.DATABASE_URL);
   const nutzePostgres = erzwungen === 'postgres' || (hatDb && erzwungen !== 'files');
 
-  if (nutzePostgres) {
+  if (erzwungen === 'github') {
+    // Nur ausdrücklich: GITHUB_REPOSITORY setzt auch GitHub Actions, und ein
+    // Build dort soll nicht plötzlich ins Repository schreiben.
+    const { GITHUB_TOKEN: token, GITHUB_REPOSITORY: repo } = process.env;
+    if (!token || !repo) {
+      throw new Error('ARTICLE_STORE=github, aber GITHUB_TOKEN oder GITHUB_REPOSITORY fehlt');
+    }
+    const { GithubStore } = await import('./store-github.js');
+    gewaehlt = new GithubStore({
+      token,
+      repo,
+      branch: process.env.GITHUB_BRANCH,
+      repoPfad: process.env.GITHUB_CONTENT_PATH,
+      lokalerPfad: process.env.CONTENT_DIR,
+    });
+  } else if (nutzePostgres) {
     if (!process.env.DATABASE_URL) {
       throw new Error('ARTICLE_STORE=postgres, aber DATABASE_URL fehlt');
     }

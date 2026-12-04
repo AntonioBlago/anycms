@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/connector.test.js",
+    "test": "node --test test/connector.test.js test/github.test.js",
     "test:pg": "node --test test/postgres.test.js"
   },
   "license": "MIT",

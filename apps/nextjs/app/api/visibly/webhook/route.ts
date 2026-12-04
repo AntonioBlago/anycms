@@ -4,10 +4,11 @@
  * In Visibly als CMS-Verbindung vom Typ "webhook" eintragen:
  *   https://deine-domain.de/api/visibly/webhook
  */
+import { after } from 'next/server';
 import { handleWebhook } from '@anycms/ai-automation-connector';
 import { speichereArtikel } from '@anycms/ai-automation-connector/storage';
 
-// Node-Runtime ist Pflicht: der Connector schreibt Dateien, das kann Edge nicht.
+// Node-Runtime ist Pflicht: der Connector schreibt Dateien bzw. nutzt Buffer, das kann Edge nicht.
 export const runtime = 'nodejs';
 // Nichts an dieser Route ist cachebar.
 export const dynamic = 'force-dynamic';
@@ -31,6 +32,8 @@ export async function POST(request: Request): Promise<Response> {
         });
         return gespeichert?.url ?? null;
       },
+      // Vercel: Funktion lebt, bis Abruf, Commit und Bestätigung fertig sind.
+      waitUntil: after,
     },
   );
 
