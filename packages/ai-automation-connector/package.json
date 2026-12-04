@@ -8,7 +8,8 @@
   "exports": {
     ".": "./dist/index.js",
     "./storage": "./dist/storage.js",
-    "./store": "./dist/store.js"
+    "./store": "./dist/store.js",
+    "./github": "./dist/store-github.js"
   },
   "files": [
     "dist",

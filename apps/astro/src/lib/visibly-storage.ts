@@ -14,6 +14,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { githubAusUmgebung } from '@anycms/ai-automation-connector/github';
+
 /** Articles are English unless the cluster says otherwise (template default). */
 const DEFAULT_LANGUAGE = 'en';
 
@@ -95,7 +97,6 @@ export async function storeArticle(
   // language in its own folder; getAllBlogPosts looks in exactly those places.
   const verzeichnis =
     language === DEFAULT_LANGUAGE ? postsDir : path.join(postsDir, language);
-  await mkdir(verzeichnis, { recursive: true });
 
   const jetzt = new Date().toISOString();
   const erstellt = artikel.created_at ?? jetzt;
@@ -142,7 +143,28 @@ export async function storeArticle(
   ].join('\n');
 
   const filePath = path.join(verzeichnis, `${slug}.mdx`);
-  await writeFile(filePath, frontmatter, 'utf8');
+
+  // ARTICLE_STORE=github: the commit is the durable copy; the host redeploys
+  // and the start command copies public/data/posts into POSTS_DIR. The local
+  // write below only makes the post visible before that redeploy.
+  const github = githubAusUmgebung('public/data/posts');
+  if (github) {
+    const relativ = language === DEFAULT_LANGUAGE ? `${slug}.mdx` : `${language}/${slug}.mdx`;
+    await github.repo.schreibeWennGeaendert(
+      `${github.pfad}/${relativ}`,
+      frontmatter,
+      `blog: ${slug} (Visibly #${artikel.id}, Rev. ${artikel.revision ?? 1})`,
+    );
+  }
+
+  try {
+    await mkdir(verzeichnis, { recursive: true });
+    await writeFile(filePath, frontmatter, 'utf8');
+  } catch (err) {
+    // Without GitHub the local file is the only copy, so the error must surface.
+    if (!github) throw err;
+    console.warn(`[visibly] committed, local copy failed (visible after redeploy):`, err);
+  }
 
   // The template serves posts at /blog/<slug>, non-default languages at
   // /<lang>/blog/<slug>.

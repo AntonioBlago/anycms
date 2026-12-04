@@ -18,9 +18,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const SECRET = 'whsec_e2e';
-const PORT = 4399;
-const FAKE_PORT = 4398;
-const SITE = `http://127.0.0.1:${PORT}`;
+const REPO = 'firma/blog';
 
 const ARTIKEL = {
   id: 77,
@@ -40,7 +38,15 @@ const ARTIKEL = {
   revision: 1,
 };
 
+/**
+ * Ein kompletter Durchlauf. `files`: nur das lokale MDX. `github`: zusaetzlich
+ * ein Commit ueber die (gefaelschte) GitHub-API, mit genau demselben Inhalt.
+ */
+async function lauf(modus, PORT) {
+const SITE = `http://127.0.0.1:${PORT}`;
+const FAKE_PORT = PORT - 1;
 const bestaetigt = [];
+const commits = [];
 let postsDir;
 let fake;
 let server;
@@ -71,6 +77,16 @@ try {
       });
       return;
     }
+    if (req.url?.startsWith(`/repos/${REPO}/contents/`)) {
+      if (req.method === 'GET') return void res.writeHead(404).end('{}');
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        commits.push({ pfad: decodeURIComponent(req.url.split('/contents/')[1]), auth: req.headers.authorization, ...JSON.parse(body) });
+        res.writeHead(201, { 'Content-Type': 'application/json' }).end('{}');
+      });
+      return;
+    }
     if (req.url?.startsWith('/api/v1/articles/77')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ article: ARTIKEL }));
@@ -91,6 +107,14 @@ try {
       VISIBLY_API_KEY: 'lc_test',
       VISIBLY_BASE_URL: `http://127.0.0.1:${FAKE_PORT}`,
       VISIBLY_PUBLISH_DIRECTLY: 'true',
+      ...(modus === 'github'
+        ? {
+            ARTICLE_STORE: 'github',
+            GITHUB_TOKEN: 'github_pat_e2e',
+            GITHUB_REPOSITORY: REPO,
+            GITHUB_API_URL: `http://127.0.0.1:${FAKE_PORT}`,
+          }
+        : { ARTICLE_STORE: '' }),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -160,8 +184,18 @@ try {
   assert.equal(bestaetigt.length, 1, 'Veröffentlichung wurde nicht zurückgemeldet');
   assert.equal(bestaetigt[0].published_url, `${SITE}/blog/trademark-research-first-step`);
 
+  if (modus === 'github') {
+    assert.equal(commits.length, 1, 'Kein Commit bei ARTICLE_STORE=github');
+    assert.equal(commits[0].pfad, 'public/data/posts/trademark-research-first-step.mdx');
+    assert.equal(commits[0].auth, 'Bearer github_pat_e2e');
+    assert.equal(commits[0].branch, 'main');
+    assert.equal(Buffer.from(commits[0].content, 'base64').toString('utf8'), mdx, 'Commit weicht vom lokalen MDX ab');
+  } else {
+    assert.equal(commits.length, 0, 'Ohne ARTICLE_STORE=github darf nichts committet werden');
+  }
+
   console.log(
-    'E2E bestanden: 202 nach %dms, MDX im Vorlagen-Format, Beitrag in Seite, RSS, Sitemap und Suche, URL zurueckgemeldet',
+    `E2E ${modus} bestanden: 202 nach %dms, MDX im Vorlagen-Format, Beitrag in Seite, RSS, Sitemap und Suche, URL zurueckgemeldet`,
     dauer,
   );
 } finally {
@@ -169,3 +203,7 @@ try {
   fake?.close();
   if (postsDir) await rm(postsDir, { recursive: true, force: true });
 }
+}
+
+await lauf('files', 4399);
+await lauf('github', 4397);

@@ -12,7 +12,7 @@ import test from 'node:test';
 
 import { freigeben, handleWebhook } from '../dist/index.js';
 import { alsDatei } from '../dist/store-files.js';
-import { GithubStore } from '../dist/store-github.js';
+import { GithubRepo, GithubStore, githubAusUmgebung } from '../dist/store-github.js';
 import { getStore, resetStore } from '../dist/store.js';
 
 const TOKEN = 'github_pat_GEHEIM';
@@ -39,8 +39,7 @@ function fakeFetch(antworten) {
   return { aufrufe, zurueck: () => (globalThis.fetch = original) };
 }
 
-const store = () =>
-  new GithubStore({ token: TOKEN, repo: 'firma/blog', branch: 'live', repoPfad: 'apps/nextjs/content' });
+const store = () => new GithubStore(new GithubRepo(TOKEN, 'firma/blog', 'live'), 'apps/nextjs/content');
 
 test('neuer Artikel: ein Commit mit Pfad, Branch und Inhalt, URL zurück', async () => {
   const f = fakeFetch((_, m) => (m === 'GET' ? { status: 404 } : { status: 201 }));
@@ -118,7 +117,7 @@ test('unsicherer Slug: kein Aufruf bei GitHub', async () => {
 });
 
 test('kaputtes GITHUB_REPOSITORY wird abgelehnt', () => {
-  assert.throws(() => new GithubStore({ token: TOKEN, repo: 'firma/blog/../x' }), /owner\/repository/);
+  assert.throws(() => new GithubRepo(TOKEN, 'firma/blog/../x'), /owner\/repository/);
 });
 
 test('ARTICLE_STORE=github ohne Token scheitert laut, mit Token läuft GitHub', async () => {
@@ -155,4 +154,18 @@ test('waitUntil bekommt die Arbeit nach der 202-Antwort', async () => {
     f.zurueck();
     freigeben(4711);
   }
+});
+
+test('githubAusUmgebung: ohne ARTICLE_STORE=github null, sonst Repo und Pfad', () => {
+  delete process.env.ARTICLE_STORE;
+  process.env.GITHUB_REPOSITORY = 'firma/blog';
+  process.env.GITHUB_TOKEN = TOKEN;
+  assert.equal(githubAusUmgebung('public/data/posts'), null);
+  process.env.ARTICLE_STORE = 'github';
+  const g = githubAusUmgebung('public/data/posts');
+  assert.equal(g.pfad, 'public/data/posts');
+  assert.equal(g.repo.branch, 'main');
+  process.env.GITHUB_CONTENT_PATH = '/apps/astro/public/data/posts/';
+  assert.equal(githubAusUmgebung('x').pfad, 'apps/astro/public/data/posts');
+  for (const k of ['ARTICLE_STORE', 'GITHUB_REPOSITORY', 'GITHUB_TOKEN', 'GITHUB_CONTENT_PATH']) delete process.env[k];
 });
