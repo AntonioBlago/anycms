@@ -134,7 +134,11 @@ Pick yours in step 2:
 | `POSTS_DIR` | no | Article directory (Astro). Default `/data/posts` |
 | `POSTS_PER_PAGE` | no | Flask only. Default 10 |
 | `DATABASE_URL` | no | Set it and articles go to Postgres instead of files |
-| `ARTICLE_STORE` | no | `files` or `postgres`, overrides the line above |
+| `ARTICLE_STORE` | no | `files`, `postgres` or `github`, overrides the line above |
+| `GITHUB_TOKEN` | with `github` | Fine-grained token, only the blog repository, Contents "Read and write" |
+| `GITHUB_REPOSITORY` | with `github` | `owner/repository` |
+| `GITHUB_BRANCH` | no | Branch to commit to. Default `main` |
+| `GITHUB_CONTENT_PATH` | no | Folder inside the repository. Default `content`; in this monorepo `apps/nextjs/content` |
 | `ARTICLE_TABLE` | no | Postgres table name. Default `anycms_articles` |
 | `VISIBLY_BASE_URL` | no | Only for self-hosted installations |
 
@@ -208,7 +212,8 @@ your own, keep everything else:
   [`visibly-storage.ts`](apps/astro/src/lib/visibly-storage.ts) work in any
   Astro project with `output: 'server'`.
 - **Next.js:** [`route.ts`](apps/nextjs/app/api/visibly/webhook/route.ts).
-  Node runtime is required; Edge cannot write files.
+  Node runtime is required; Edge cannot write files. On Vercel use
+  `ARTICLE_STORE=github` (see below).
 - **Python:** `pip install ai-content-autopilot`, register the blueprint. See
   [`apps/flask/app.py`](apps/flask/app.py).
 - **Agent-assisted setup on any host:** follow
@@ -243,6 +248,31 @@ DATABASE_URL=postgres://...
 # Override, if a platform sets DATABASE_URL but you want files anyway
 ARTICLE_STORE=files
 ```
+
+### No disk at all: commit to GitHub (Vercel)
+
+Vercel has no persistent filesystem. With `ARTICLE_STORE=github` (Next.js and
+any Node starter using the package storage) every approved article becomes a
+commit in your blog repository; Vercel rebuilds on push and the new deployment
+reads the file from its own checkout. A repeated delivery with unchanged
+content makes no commit, so it costs no build.
+
+```bash
+ARTICLE_STORE=github
+GITHUB_TOKEN=github_pat_...          # host secret, never in the repo, never in Visibly
+GITHUB_REPOSITORY=owner/blog
+GITHUB_BRANCH=main                   # optional
+GITHUB_CONTENT_PATH=content          # folder in the repo; apps/nextjs/content in this monorepo
+CONTENT_DIR=./content                # optional, where the deployment reads it
+```
+
+The token needs exactly one permission: fine-grained, **Only select
+repositories** with the blog repository, **Contents: Read and write**. If the
+branch requires pull requests, the commit fails; use a separate branch. The
+Next.js starter already includes `content/` in the serverless bundle
+(`outputFileTracingIncludes`) and keeps the function alive until the commit is
+done (`after`). The page shows up after the rebuild, usually within a minute or
+two. The URL is reported to Visibly right after the commit.
 
 The file format is the one Hugo, Jekyll, Eleventy and Astro content
 collections use. Ghost, by the way, does not: it has a Markdown editor but

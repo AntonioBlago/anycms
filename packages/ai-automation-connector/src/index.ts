@@ -184,6 +184,13 @@ export interface HandleOptions {
   onArticle: (artikel: VisiblyArticle, payload: WebhookPayload) => Promise<string | null>;
   /** Selbst bestätigen? Default true, sobald `onArticle` eine URL liefert. */
   confirm?: boolean;
+  /**
+   * Hält Serverless-Funktionen am Leben, bis die Arbeit nach der 202-Antwort fertig
+   * ist. Ohne friert Vercel die Funktion nach der Antwort ein und der Artikel kommt
+   * nie an. Next.js: `after` aus `next/server`; Vercel sonst: `waitUntil` aus
+   * `@vercel/functions`. Auf einem dauerhaften Server weglassen.
+   */
+  waitUntil?: (arbeit: Promise<void>) => void;
 }
 
 export interface HandleResult {
@@ -240,7 +247,7 @@ export async function handleWebhook(
   }
 
   // Bewusst NICHT abgewartet: die Antwort geht sofort raus.
-  void (async () => {
+  const arbeit = (async () => {
     try {
       const client = new VisiblyClient({ apiKey: opts.apiKey, baseUrl: opts.baseUrl });
       const artikel = await client.fetchArticle(articleId);
@@ -258,6 +265,7 @@ export async function handleWebhook(
       freigeben(articleId);
     }
   })();
+  opts.waitUntil?.(arbeit);
 
   return { status: 202, body: { status: 'accepted', article_id: articleId } };
 }

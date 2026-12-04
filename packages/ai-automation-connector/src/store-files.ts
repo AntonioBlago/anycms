@@ -34,6 +34,56 @@ function yamlWert(wert: unknown): string {
   return `"${String(wert).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
+export interface ArtikelDatei {
+  slug: string;
+  /** Verzeichnisteile unterhalb des Content-Verzeichnisses, je einzeln geprüft. */
+  teile: string[];
+  /** Die komplette Datei: Frontmatter plus Textkörper. */
+  inhalt: string;
+  url: string;
+}
+
+/**
+ * Die Markdown-Datei eines Artikels, ohne sie zu schreiben.
+ *
+ * Datei- und GitHub-Store schreiben dasselbe Format; liegt es an einer Stelle,
+ * kann ein Commit nie anders aussehen als die Datei, die der Blog liest.
+ * `null` bei einem unsicheren Slug.
+ */
+export function alsDatei(artikel: VisiblyArticle, siteUrl: string): ArtikelDatei | null {
+  const slug = (artikel.slug ?? '').trim();
+  if (!istSichererSlug(slug)) {
+    console.warn(`[visibly] Slug abgelehnt: ${JSON.stringify(slug)}`);
+    return null;
+  }
+  const teile = praefixTeile(artikel.url_prefix);
+  const jetzt = new Date().toISOString();
+  const tags = tagsVon(artikel.keywords);
+  const frontmatter = [
+    '---',
+    `title: ${yamlWert(artikel.title)}`,
+    `description: ${yamlWert(artikel.meta_description)}`,
+    `slug: ${yamlWert(slug)}`,
+    `category: ${yamlWert(kategorieVon(artikel.url_prefix))}`,
+    `pubDate: ${yamlWert(artikel.created_at ?? jetzt)}`,
+    `updatedDate: ${yamlWert(artikel.updated_at ?? jetzt)}`,
+    `lang: ${yamlWert(artikel.content_language ?? 'de')}`,
+    `visiblyArticleId: ${artikel.id}`,
+    `visiblyRevision: ${artikel.revision ?? 1}`,
+    `format: ${yamlWert(artikel.content_format ?? 'html')}`,
+    // Tags stehen IMMER da, auch leer: ein fehlender Schlüssel und eine
+    // leere Liste sind für den Leser zwei verschiedene Aussagen.
+    `tags: [${tags.map((k) => yamlWert(k)).join(', ')}]`,
+    '---',
+    '',
+    inhaltVon(artikel),
+    '',
+  ].join('\n');
+
+  const urlPfad = [...teile, slug].join('/');
+  return { slug, teile, inhalt: frontmatter, url: `${siteUrl.replace(/\/+$/, '')}/${urlPfad}` };
+}
+
 export class FileStore implements Store {
   readonly art = 'files' as const;
 
@@ -48,45 +98,15 @@ export class FileStore implements Store {
     artikel: VisiblyArticle,
     siteUrl: string,
   ): Promise<GespeicherterArtikel | null> {
-    const slug = (artikel.slug ?? '').trim();
-    if (!istSichererSlug(slug)) {
-      console.warn(`[visibly] Slug abgelehnt: ${JSON.stringify(slug)}`);
-      return null;
-    }
+    const datei = alsDatei(artikel, siteUrl);
+    if (!datei) return null;
 
-    const teile = praefixTeile(artikel.url_prefix);
-    const verzeichnis = path.join(this.dir, ...teile);
+    const verzeichnis = path.join(this.dir, ...datei.teile);
     await mkdir(verzeichnis, { recursive: true });
-
-    const jetzt = new Date().toISOString();
-    const tags = tagsVon(artikel.keywords);
-    const frontmatter = [
-      '---',
-      `title: ${yamlWert(artikel.title)}`,
-      `description: ${yamlWert(artikel.meta_description)}`,
-      `slug: ${yamlWert(slug)}`,
-      `category: ${yamlWert(kategorieVon(artikel.url_prefix))}`,
-      `pubDate: ${yamlWert(artikel.created_at ?? jetzt)}`,
-      `updatedDate: ${yamlWert(artikel.updated_at ?? jetzt)}`,
-      `lang: ${yamlWert(artikel.content_language ?? 'de')}`,
-      `visiblyArticleId: ${artikel.id}`,
-      `visiblyRevision: ${artikel.revision ?? 1}`,
-      `format: ${yamlWert(artikel.content_format ?? 'html')}`,
-      // Tags stehen IMMER da, auch leer: ein fehlender Schlüssel und eine
-      // leere Liste sind für den Leser zwei verschiedene Aussagen.
-      `tags: [${tags.map((k) => yamlWert(k)).join(', ')}]`,
-      '---',
-      '',
-      inhaltVon(artikel),
-      '',
-    ].join('\n');
-
     // Der Dateiname ist der Slug: eine zweite Zustellung überschreibt,
     // sie dupliziert nicht.
-    await writeFile(path.join(verzeichnis, `${slug}.md`), frontmatter, 'utf8');
-
-    const urlPfad = [...teile, slug].join('/');
-    return { slug, url: `${siteUrl.replace(/\/+$/, '')}/${urlPfad}` };
+    await writeFile(path.join(verzeichnis, `${datei.slug}.md`), datei.inhalt, 'utf8');
+    return { slug: datei.slug, url: datei.url };
   }
 
   async liste(): Promise<ArtikelKopf[]> {

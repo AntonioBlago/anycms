@@ -40,6 +40,6 @@ export async function leseArtikel(urlPfad: string) {
 }
 
 /** Welches Backend laeuft gerade: fuer Diagnose und Startmeldungen. */
-export async function storeArt(): Promise<'files' | 'postgres'> {
+export async function storeArt(): Promise<'files' | 'postgres' | 'github'> {
   return (await getStore()).art;
 }
