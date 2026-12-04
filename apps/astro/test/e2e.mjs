@@ -291,6 +291,13 @@ async function ohneDaten(PORT) {
 
     assert.doesNotMatch(log, /Cannot read properties of undefined/, `Server-Log: ${log}`);
     console.log('E2E ohne Daten bestanden: Startseite und /blog 200 trotz unvollständiger site-config.json, Canonical aus SITE_URL, Speichern lässt site-config.ts unverändert');
+  } catch (fehler) {
+    // Stürzt der Server ab, steht die Ursache erst nach seinem Ende im Log.
+    if (server && server.exitCode === null) {
+      await new Promise((r) => { server.once('close', r); setTimeout(r, 1000); });
+    }
+    process.stderr.write(`[astro ohne Daten] ${log}\n`);
+    throw fehler;
   } finally {
     // Unter Windows sperrt der laufende Prozess seinen Arbeitsordner.
     if (server && server.exitCode === null) {
