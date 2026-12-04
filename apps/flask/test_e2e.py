@@ -156,11 +156,14 @@ def main() -> int:
     pruefe("Falsche Signatur wird abgewiesen", boese.status_code == 401)
 
     # ── Warten, bis der Hintergrundlauf durch ist ────────────────────────────
+    # Beide Artikel laufen in eigenen Threads. Erst wenn beide zurueckgemeldet
+    # sind, liegen auch beide im Speicher; sonst fehlt Seite 2 gelegentlich.
     start = ""
     for _ in range(40):
-        start = hole("/")
-        if "Trademark research" in start:
-            break
+        if len(bestaetigt) == 2:
+            start = hole("/")
+            if "Trademark research" in start:
+                break
         time.sleep(0.25)
     pruefe("Neuester Artikel steht auf Seite 1", "Trademark research: the first step" in start)
     pruefe("Aelterer Artikel steht auf Seite 2",
