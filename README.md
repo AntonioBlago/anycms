@@ -138,7 +138,8 @@ Pick yours in step 2:
 | `GITHUB_TOKEN` | with `github` | Fine-grained token, only the blog repository, Contents "Read and write" |
 | `GITHUB_REPOSITORY` | with `github` | `owner/repository` |
 | `GITHUB_BRANCH` | no | Branch to commit to. Default `main` |
-| `GITHUB_CONTENT_PATH` | no | Folder inside the repository. Default `content`; in this monorepo `apps/nextjs/content` |
+| `GITHUB_CONTENT_PATH` | no | Folder inside the repository. Default `content` (Next.js) or `public/data/posts` (Astro); in this monorepo prefix `apps/nextjs/` or `apps/astro/` |
+| `GITHUB_API_URL` | no | Only for GitHub Enterprise. Default `https://api.github.com` |
 | `ARTICLE_TABLE` | no | Postgres table name. Default `anycms_articles` |
 | `VISIBLY_BASE_URL` | no | Only for self-hosted installations |
 
@@ -283,7 +284,12 @@ already has, because that is what WordPress is.
 
 **Astro uses files only.** Its template reads MDX from disk for search, RSS and
 the admin UI; pointing that at Postgres would mean rewriting the template
-rather than configuring it.
+rather than configuring it. `ARTICLE_STORE=github` works for Astro too: the MDX
+is committed to `public/data/posts` (set `GITHUB_CONTENT_PATH`, e.g.
+`apps/astro/public/data/posts` in a copy of this monorepo) and also written to
+`POSTS_DIR`, so the post is visible at once and survives the redeploy the
+commit triggers (the start command copies `public/data/posts` into
+`POSTS_DIR`). Articles arrive as drafts unless `VISIBLY_PUBLISH_DIRECTLY=true`.
 
 Both backends are held to the same behaviour by a test that runs the identical
 sequence against each and compares the results
