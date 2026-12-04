@@ -78,7 +78,18 @@ The current MCP cannot perform this setup. Use the Visibly UI:
 3. Generate a separate random webhook secret locally or in an approved password manager. Do not reuse the API key.
 4. Create a **Webhook (Pull-CMS)** access with the deployed endpoint URL, the same webhook secret, and the required events (`article.approved` and `article.updated`, plus `article.published` if the integration handles it).
 5. Put `VISIBLY_API_KEY` and `VISIBLY_WEBHOOK_SECRET` in the host's secret manager. The webhook secret must match the value saved in the Visibly connection exactly.
-6. If storage commits to GitHub, create a separate least-privilege token for only that repository and store it as a host secret. Do not create a GitHub token when the selected storage does not need one.
+6. If storage commits to GitHub, create a separate least-privilege token for only that repository and store it as a host secret. Do not create a GitHub token when the selected storage does not need one. The connector only reads and writes files through the Contents API (`GET`/`PUT /repos/{owner}/{repo}/contents/{path}`), so the token needs exactly this:
+   - Type: **fine-grained personal access token** (GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens).
+   - Resource owner: the account or organization that owns the blog repository.
+   - Repository access: **Only select repositories**, only the blog repository.
+   - Repository permissions: **Contents: Read and write**. Metadata: Read-only is added by GitHub automatically. Everything else: No access.
+   - Expiration: set one and record the renewal date; an expired token makes every publish fail.
+   - Host secrets: `GITHUB_TOKEN`, `GITHUB_REPOSITORY` (`owner/repository`), optional `GITHUB_BRANCH` (default `main`).
+   - The token is never entered in Visibly. Visibly only stores the webhook URL and secret.
+   - Organization-owned repository: the organization must allow fine-grained tokens and may require owner approval before the token works.
+   - Branch protection that requires pull requests blocks the direct commit. Use a dedicated branch via `GITHUB_BRANCH` or adjust the rule for that branch.
+   - Avoid classic tokens; the `repo` scope grants access to every repository of the account.
+   - A GitHub Actions sync job inside the same repository uses the built-in `GITHUB_TOKEN` with `permissions: contents: write` and needs no personal token.
 
 The secret may be submitted once to the Visibly connection form and once to the hosting secret manager, but never echoed back in a completion report. The connection list should expose only a boolean such as `has_webhook_secret`, never the stored value.
 
