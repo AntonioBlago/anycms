@@ -19,6 +19,61 @@ The published Visibly MCP can read project and content data and can create or up
 
 Therefore, an agent must not say it configured the webhook or secret through MCP. Create the CMS connection in Visibly's Content Autopilot UI unless a dedicated, authorized setup tool is available. Configure host secrets through that provider's secret manager. A separate provider MCP may help only after the user has authorized it and the tool's actual permissions are verified.
 
+## 0. Read-only state check (do this first, change nothing)
+
+Run these checks before proposing anything and report the result to the user as a short table: what exists, what is missing, what you recommend. Print variable **names** only, never values. Run only the block for the host you actually detected.
+
+**Repository**
+
+```bash
+git remote -v && git status --short && git log --oneline -5
+gh auth status
+gh repo view --json nameWithOwner,defaultBranchRef,visibility
+# Branch protection / rulesets on the branch the connector would commit to
+# (404 = no classic protection; 403 = you lack admin rights, ask the user)
+gh api repos/{owner}/{repo}/branches/{branch}/protection
+gh api repos/{owner}/{repo}/rules/branches/{branch}
+```
+
+Also record: which anyCMS starter is used (`apps/nextjs`, `apps/astro`, `apps/flask`, WordPress plugin or a custom site), whether the connector package contains `src/store-github.ts` (needed for `ARTICLE_STORE=github`), where the articles live today (`content/`, `public/data/posts/`, a database), and whether a webhook route already exists.
+
+**Railway**
+
+```bash
+railway whoami
+railway status                       # linked project, environment, service
+railway status --json                # services, domains, volumes of the linked project
+railway variables --json | jq 'keys' # variable NAMES only; never run plain `railway variables`, it prints values
+railway logs                         # recent logs of the linked service
+```
+
+Do not run `railway domain` to look up the URL: it creates a domain when none exists. Read domains from `railway status --json` or the dashboard.
+
+**Vercel**
+
+```bash
+vercel whoami
+vercel project ls
+vercel env ls                        # names and environments, no values
+```
+
+**Visibly**
+
+The MCP cannot list CMS connections or webhook secrets. Ask the user (or the agency that runs Visibly for them) whether a **Webhook (Pull-CMS)** access exists and which URL it points to.
+
+**Expected variables, by storage**
+
+| Variable | Files (volume) | Postgres | GitHub commit |
+|---|---|---|---|
+| `VISIBLY_WEBHOOK_SECRET`, `VISIBLY_API_KEY`, `SITE_URL` | yes | yes | yes |
+| `CONTENT_DIR` (path on the volume) | yes | no | optional |
+| `DATABASE_URL` | no | yes | no |
+| `ARTICLE_STORE` | optional `files` | optional `postgres` | `github` |
+| `GITHUB_TOKEN`, `GITHUB_REPOSITORY` | no | no | yes |
+| `GITHUB_BRANCH`, `GITHUB_CONTENT_PATH` | no | no | optional |
+
+A GitHub token is only needed for the GitHub commit storage. If a volume or database already serves the articles, do not introduce a token.
+
 ## 1. Inspect and choose storage
 
 Before changing code, record these facts from the repository and provider configuration:
@@ -79,12 +134,15 @@ The current MCP cannot perform this setup. Use the Visibly UI:
 4. Create a **Webhook (Pull-CMS)** access with the deployed endpoint URL, the same webhook secret, and the required events (`article.approved` and `article.updated`, plus `article.published` if the integration handles it).
 5. Put `VISIBLY_API_KEY` and `VISIBLY_WEBHOOK_SECRET` in the host's secret manager. The webhook secret must match the value saved in the Visibly connection exactly.
 6. If storage commits to GitHub, create a separate least-privilege token for only that repository and store it as a host secret. Do not create a GitHub token when the selected storage does not need one. The connector only reads and writes files through the Contents API (`GET`/`PUT /repos/{owner}/{repo}/contents/{path}`), so the token needs exactly this:
+   - An agent cannot create this token; GitHub has no API for it. Give the user this prefilled link, it sets name, one-year expiry and Contents write: `https://github.com/settings/personal-access-tokens/new?name=Visibly+AI+Blog&expires_in=366&contents=write`. The user then only picks the resource owner and the repository.
+   - The **Contents** permission only appears after **Repository access** is set to **Only select repositories**. With the default "Public repositories" the repository permissions are hidden.
+   - The user enters the token in the host's dashboard themselves. The agent checks afterwards that the variable name exists, never its value.
    - Type: **fine-grained personal access token** (GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens).
    - Resource owner: the account or organization that owns the blog repository.
    - Repository access: **Only select repositories**, only the blog repository.
    - Repository permissions: **Contents: Read and write**. Metadata: Read-only is added by GitHub automatically. Everything else: No access.
    - Expiration: set one and record the renewal date; an expired token makes every publish fail.
-   - Host secrets: `GITHUB_TOKEN`, `GITHUB_REPOSITORY` (`owner/repository`), optional `GITHUB_BRANCH` (default `main`).
+   - Host secrets: `ARTICLE_STORE=github` (anyCMS starters using the package storage, e.g. Next.js), `GITHUB_TOKEN`, `GITHUB_REPOSITORY` (`owner/repository`), optional `GITHUB_BRANCH` (default `main`) and `GITHUB_CONTENT_PATH` (folder in the repository, default `content`; in a copy of this monorepo `apps/nextjs/content`).
    - The token is never entered in Visibly. Visibly only stores the webhook URL and secret.
    - Organization-owned repository: the organization must allow fine-grained tokens and may require owner approval before the token works.
    - Branch protection that requires pull requests blocks the direct commit. Use a dedicated branch via `GITHUB_BRANCH` or adjust the rule for that branch.
@@ -108,6 +166,8 @@ Use only the branch that matches the host actually detected. Do not run commands
 
 - Identify the correct service and Dockerfile/start command. Do not assume the web service is also the worker.
 - Add secrets as Railway service variables. Use a persistent volume or database for article storage; the container filesystem is ephemeral.
+- Two working storage options on Railway: a volume mounted at `/data` with `CONTENT_DIR=/data/content` (no GitHub token needed), or `ARTICLE_STORE=github` when the service deploys from the GitHub repository; every article commit then triggers a redeploy that ships the file. Pick the volume when the user does not need the articles in Git.
+- Set secret values in the Railway dashboard (Service → Variables) or let the user type them; do not pass them as command-line arguments that end up in shell history or the transcript.
 - Deploy/restart the service after configuration changes and verify the health check and logs for that deployment.
 
 ### Hetzner or another VM/container host
