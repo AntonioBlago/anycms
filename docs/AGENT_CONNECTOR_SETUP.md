@@ -142,7 +142,7 @@ The current MCP cannot perform this setup. Use the Visibly UI:
    - Repository access: **Only select repositories**, only the blog repository.
    - Repository permissions: **Contents: Read and write**. Metadata: Read-only is added by GitHub automatically. Everything else: No access.
    - Expiration: set one and record the renewal date; an expired token makes every publish fail.
-   - Host secrets: `ARTICLE_STORE=github` (anyCMS Next.js and Astro starters), `GITHUB_TOKEN`, `GITHUB_REPOSITORY` (`owner/repository`), optional `GITHUB_BRANCH` (default `main`) and `GITHUB_CONTENT_PATH` (folder in the repository, default `content` for Next.js and `public/data/posts` for Astro; in a copy of this monorepo prefix `apps/nextjs/` or `apps/astro/`). Astro posts arrive as drafts unless `VISIBLY_PUBLISH_DIRECTLY=true`.
+   - Host secrets: `ARTICLE_STORE=github` (anyCMS Next.js and Astro starters), `GITHUB_TOKEN`, `GITHUB_REPOSITORY` (`owner/repository`), optional `GITHUB_BRANCH` (default `main`) and `GITHUB_CONTENT_PATH` (folder in the repository, default `content` for Next.js and `public/data/posts` for Astro; in a copy of this monorepo prefix `apps/nextjs/` or `apps/astro/`). Astro posts go live directly; only `VISIBLY_PUBLISH_DIRECTLY=false` stores them as drafts, and then the starter confirms no URL to Visibly.
    - The token is never entered in Visibly. Visibly only stores the webhook URL and secret.
    - Organization-owned repository: the organization must allow fine-grained tokens and may require owner approval before the token works.
    - Branch protection that requires pull requests blocks the direct commit. Use a dedicated branch via `GITHUB_BRANCH` or adjust the rule for that branch.

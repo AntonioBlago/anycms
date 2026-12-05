@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Visibly articles go live directly by default. Only `VISIBLY_PUBLISH_DIRECTLY=false`
+  stores them as drafts; previously drafts were the default.
+- A draft no longer reports its URL to Visibly. Before, Visibly marked the article
+  published while the reported URL answered 404.
+
+### Fixed
+- Drafts answer 404 at `/blog/<slug>` and `/<lang>/blog/<slug>` instead of rendering.
+- The build no longer ships `public/data` as static files (`postbuild`), so settings,
+  authors and posts, drafts included, are not readable as raw files under `/data/`.
+
 ## [1.0.0] - 2025-01-29
 
 ### Added

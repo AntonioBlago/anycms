@@ -142,6 +142,10 @@ Pick yours in step 2:
 | `GITHUB_API_URL` | no | Only for GitHub Enterprise. Default `https://api.github.com` |
 | `ARTICLE_TABLE` | no | Postgres table name. Default `anycms_articles` |
 | `VISIBLY_BASE_URL` | no | Only for self-hosted installations |
+| `VISIBLY_PUBLISH_DIRECTLY` | no | Astro only. Not set or `true`: approved articles go live at once. `false`: they are stored as drafts and no URL is reported to Visibly |
+| `VISIBLY_AUTHOR` | no | Astro only. Author id from `public/data/authors/authors.json`. Default `admin` |
+| `ADMIN_EMAIL` | no | Astro only. Login for the admin UI at `/admin`; without it and `ADMIN_PASS` the admin stays locked |
+| `ADMIN_PASS` | no | Astro only. Password for that login |
 
 Flask also reads `CONTENTPILOT_WEBHOOK_SECRET`, the name its SDK expects. Set
 both to the same value.
@@ -167,6 +171,12 @@ secret are both right.
 
 It shows up on your site within seconds, in the right category, in the sitemap,
 in the feed, and findable through search.
+
+Astro with `VISIBLY_PUBLISH_DIRECTLY=false` stores the article as a draft
+instead: hidden from the blog, sitemap, feed and search, and no URL goes back
+to Visibly, so Visibly does not mark it as published. Publish the draft in the
+admin UI (`/admin`, needs `ADMIN_EMAIL` and `ADMIN_PASS`); that does not report
+the URL to Visibly either.
 
 ---
 
@@ -289,7 +299,11 @@ is committed to `public/data/posts` (set `GITHUB_CONTENT_PATH`, e.g.
 `apps/astro/public/data/posts` in a copy of this monorepo) and also written to
 `POSTS_DIR`, so the post is visible at once and survives the redeploy the
 commit triggers (the start command copies `public/data/posts` into
-`POSTS_DIR`). Articles arrive as drafts unless `VISIBLY_PUBLISH_DIRECTLY=true`.
+`POSTS_DIR`). Articles go live directly; `VISIBLY_PUBLISH_DIRECTLY=false`
+stores them as drafts and reports no URL to Visibly. The build leaves
+`public/data` out of the static files (`postbuild` in
+[`apps/astro/package.json`](apps/astro/package.json)), so neither settings nor
+posts, drafts included, can be fetched as raw files under `/data/`.
 
 Both backends are held to the same behaviour by a test that runs the identical
 sequence against each and compares the results

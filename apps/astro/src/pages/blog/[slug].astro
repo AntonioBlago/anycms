@@ -29,7 +29,9 @@ const { slug } = Astro.params;
 // Get the specific post
 const post = await getBlogPost(slug);
 
-if (!post) {
+// ANYCMS PATCH: drafts answer 404. getBlogPost also returns drafts (the admin
+// editor needs them), and rendered on demand every slug reaches this page.
+if (!post || post.data.draft) {
   return new Response(null, {
     status: 404,
     statusText: 'Post not found'
