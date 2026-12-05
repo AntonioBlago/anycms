@@ -160,6 +160,8 @@ Use only the branch that matches the host actually detected. Do not run commands
 - Put the handler in the project's supported API route and use the Web `Request` API to read `await request.text()` before parsing.
 - Store articles in Git, a database, or an external CMS. Do not write to the function's local filesystem.
 - Add environment variables in the correct Vercel environment. Redeploy after changing them; existing deployments do not acquire new values.
+- anyCMS Next.js starter from this monorepo: Root Directory `apps/nextjs`, keep "Include files outside the root directory in the Build Step" on (default) and the default build command `npm run build`; its `prebuild` builds the connector from `packages/` when `dist` is missing. `ARTICLE_STORE=github` is required, `GITHUB_CONTENT_PATH=apps/nextjs/content`.
+- The anyCMS Astro starter does not run on Vercel (Node adapter, standalone server). Use Railway or a VM for it.
 - Check the configured `maxDuration`. Use synchronous processing only when the full path fits comfortably inside Visibly's timeout; otherwise use a durable queue and a separate consumer.
 
 ### Railway

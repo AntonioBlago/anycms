@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "prebuild": "node -e \"process.exit(require('node:fs').existsSync('../../packages/ai-automation-connector/dist/index.js') ? 0 : 1)\" || (npm ci --prefix ../../packages/ai-automation-connector --no-audit --no-fund && npm run build --prefix ../../packages/ai-automation-connector)",
     "build": "next build && node scripts/finish-standalone.mjs",
     "start": "next start -H 0.0.0.0 -p ${PORT:-8080}"
   },

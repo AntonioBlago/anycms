@@ -285,6 +285,21 @@ Next.js starter already includes `content/` in the serverless bundle
 done (`after`). The page shows up after the rebuild, usually within a minute or
 two. The URL is reported to Visibly right after the commit.
 
+**Next.js from this monorepo on Vercel:**
+
+1. Import the repository and set **Root Directory** to `apps/nextjs`. Keep
+   *Include files outside the root directory in the Build Step* switched on
+   (the default) and the default build command `npm run build`: its
+   `prebuild` step builds the connector from `packages/` when its `dist` is
+   missing, so no extra step is needed.
+2. `ARTICLE_STORE=github` is **required**. Without it the starter stores
+   files, and Vercel keeps none of them.
+3. Set `GITHUB_CONTENT_PATH=apps/nextjs/content`, the folder the deployment
+   reads.
+
+**Astro runs on Railway only.** It uses the Node adapter (`@astrojs/node`, a
+standalone server), which Vercel does not run.
+
 The file format is the one Hugo, Jekyll, Eleventy and Astro content
 collections use. Ghost, by the way, does not: it has a Markdown editor but
 stores posts in MySQL.
@@ -294,8 +309,8 @@ already has, because that is what WordPress is.
 
 **Astro uses files only.** Its template reads MDX from disk for search, RSS and
 the admin UI; pointing that at Postgres would mean rewriting the template
-rather than configuring it. `ARTICLE_STORE=github` works for Astro too: the MDX
-is committed to `public/data/posts` (set `GITHUB_CONTENT_PATH`, e.g.
+rather than configuring it. `ARTICLE_STORE=github` works for Astro on Railway:
+the MDX is committed to `public/data/posts` (set `GITHUB_CONTENT_PATH`, e.g.
 `apps/astro/public/data/posts` in a copy of this monorepo) and also written to
 `POSTS_DIR`, so the post is visible at once and survives the redeploy the
 commit triggers (the start command copies `public/data/posts` into
@@ -357,8 +372,10 @@ it back. So the tags are yours to render. Rules and pitfalls:
 
 Node 22 and Python 3.12, from a fresh clone. The CI
 (`.github/workflows/ci.yml`) runs the same chain on every pull request and on
-`main`, all but the WordPress line. Build the connector first; the Astro and
-Next.js apps import it.
+`main`, all but the WordPress line. The Astro and Next.js apps import the
+connector and build it themselves (`prebuild`) when its `dist` is missing.
+After changing the connector source, rebuild it in its own folder; `prebuild`
+does not rebuild an existing `dist`.
 
 ```bash
 cd packages/ai-automation-connector && npm ci && npm run build && npm test
