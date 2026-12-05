@@ -1,12 +1,14 @@
+# Monorepo: der Connector wird mitgebaut, Build-Kontext ist die Repo-Wurzel.
+# npm ci installiert genau die versionierten Lockfiles, nichts Neueres.
 FROM node:22-alpine AS build
 WORKDIR /repo
 
-COPY packages/connector-node/package.json packages/connector-node/tsconfig.json ./packages/connector-node/
-COPY packages/connector-node/src ./packages/connector-node/src
-RUN cd packages/connector-node && npm install --no-audit --no-fund && npm run build
+COPY packages/ai-automation-connector/package.json packages/ai-automation-connector/package-lock.json packages/ai-automation-connector/tsconfig.json ./packages/ai-automation-connector/
+COPY packages/ai-automation-connector/src ./packages/ai-automation-connector/src
+RUN cd packages/ai-automation-connector && npm ci --no-audit --no-fund && npm run build
 
-COPY apps/nextjs/package.json ./apps/nextjs/
-RUN cd apps/nextjs && npm install --no-audit --no-fund
+COPY apps/nextjs/package.json apps/nextjs/package-lock.json ./apps/nextjs/
+RUN cd apps/nextjs && npm ci --no-audit --no-fund
 COPY apps/nextjs ./apps/nextjs
 RUN cd apps/nextjs && npm run build
 
