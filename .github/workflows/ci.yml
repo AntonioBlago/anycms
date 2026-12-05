@@ -59,9 +59,14 @@ jobs:
         run: |
           rm -rf packages/ai-automation-connector/dist
           echo 'export const kaputt: number = "kein Typ";' >> packages/ai-automation-connector/src/index.ts
-          if (cd apps/${{ matrix.app }} && npm run build); then
-            echo "Build lief trotz kaputtem Connector durch"; exit 1
-          fi
+          # Zweiter Versuch: noEmitOnError lässt kein halbes dist liegen, das
+          # prebuild beim nächsten Lauf für fertig hielte.
+          for versuch in 1 2; do
+            if (cd apps/${{ matrix.app }} && npm run build); then
+              echo "Build lief trotz kaputtem Connector durch (Versuch $versuch)"; exit 1
+            fi
+            test ! -e packages/ai-automation-connector/dist/index.js
+          done
           echo "Build bricht wie erwartet ab"
 
   flask:
