@@ -2,12 +2,12 @@
   "name": "@anycms/astro",
   "type": "module",
   "version": "1.0.0",
-  "description": "A modern, SEO-optimized blog template built with Astro, featuring dark mode, search, RSS feeds, and multi-language support",
-  "author": "Apatero",
+  "description": "Astro blog starter for anyCMS: SEO blog with admin UI, search, RSS, i18n and the Visibly webhook",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Apatero-Org/astro-seo-blog-template"
+    "url": "https://github.com/AntonioBlago/anycms.git",
+    "directory": "apps/astro"
   },
   "keywords": [
     "astro",
@@ -26,8 +26,7 @@
     "build": "astro build",
     "postbuild": "node -e \"require('node:fs').rmSync('dist/client/data',{recursive:true,force:true})\"",
     "preview": "astro preview",
-    "astro": "astro",
-    "update-posts": "node scripts/update-posts.js"
+    "astro": "astro"
   },
   "dependencies": {
     "@astrojs/markdoc": "^0.15.5",

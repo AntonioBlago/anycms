@@ -7,7 +7,9 @@ import node from '@astrojs/node';
 
 // https://astro.build/config
 export default defineConfig({
-  site: 'https://astroseoblog.com',
+  // ANYCMS PATCH: no `site`. It pointed at the upstream demo domain, and RSS
+  // preferred it over SITE_CONFIG.url. Every absolute URL now comes from
+  // SITE_URL at runtime (src/data/site-config.ts).
   trailingSlash: 'never', // Enforce consistent URLs without trailing slashes
   integrations: [
     tailwind({

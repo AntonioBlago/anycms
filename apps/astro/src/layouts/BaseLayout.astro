@@ -78,12 +78,10 @@ const isBlogPage = Astro.url.pathname.includes('/blog') || Astro.url.pathname.st
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/Favicon.png" />
-    <link rel="icon" type="image/png" sizes="16x16" href="/Favicon.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/Favicon.png" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="generator" content={Astro.generator} />
 
-    <!-- Google Analytics - Configure with your GA_MEASUREMENT_ID in site-config.json -->
+    <!-- Google Analytics: gaId in site-config.json or PUBLIC_GA_MEASUREMENT_ID -->
     {GA_MEASUREMENT_ID && (
       <>
         <script async src={`https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`}></script>

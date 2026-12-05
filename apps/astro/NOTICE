@@ -1,6 +1,8 @@
 This starter is based on astro-seo-blog-template
   https://github.com/kevingabeci/astro-seo-blog-template
-  Copyright (c) 2025 Apatero, MIT License (see LICENSE in this folder)
+  Copyright (c) 2025 Apatero, MIT License (full text at the end of this file)
+
+Where the upstream project and its links went: UPSTREAM.md.
 
 Changes made for anycms, all marked "ANYCMS PATCH" in the source:
 
@@ -28,3 +30,41 @@ Changes made for anycms, all marked "ANYCMS PATCH" in the source:
    Node adapter serves static files before the app: settings and every post
    present at build time, drafts included, were readable as raw JSON and MDX
    under /data/. The app still reads public/data and POSTS_DIR from disk.
+
+5. src/pages/robots.txt.ts (new, replaces public/robots.txt),
+   src/pages/index.astro, src/components/blog/BlogIndex.astro,
+   src/pages/about.astro, src/components/common/Footer.astro, astro.config.mjs
+   A site built from this starter shows its own name, not the upstream brand.
+   robots.txt announced the upstream author's sitemap and now names the site's
+   own, from SITE_URL. The start page is the blog overview instead of a landing
+   page for the template, and About, footer, JSON-LD publisher and the admin CTA
+   defaults use SITE_CONFIG or neutral text. astro.config.mjs no longer sets
+   `site` to the upstream demo domain, which RSS links preferred over SITE_URL.
+   Screenshots, the upstream logo used as favicon, its sample images and its
+   static-build helper scripts were removed. The MIT license does not require a
+   visible credit on the rendered site; the credit is kept here.
+
+--------------------------------------------------------------------------------
+Upstream license, reproduced as its terms require:
+
+MIT License
+
+Copyright (c) 2025 Apatero
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

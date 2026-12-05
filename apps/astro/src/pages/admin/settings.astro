@@ -367,9 +367,9 @@ try {
               <input
                 type="text"
                 name="ctaTitle"
-                value={siteConfig.blogCTA?.title || 'Join Our Waitlist - Be One of the First Apatero Creators'}
+                value={siteConfig.blogCTA?.title || 'Subscribe for new articles'}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="Join Our Waitlist - Be One of the First Apatero Creators"
+                placeholder="Subscribe for new articles"
               />
             </div>
             <div>
@@ -377,9 +377,9 @@ try {
               <input
                 type="text"
                 name="ctaButtonText"
-                value={siteConfig.blogCTA?.buttonText || 'Join Waitlist'}
+                value={siteConfig.blogCTA?.buttonText || 'Subscribe'}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="Join Waitlist"
+                placeholder="Subscribe"
               />
             </div>
           </div>
@@ -390,8 +390,8 @@ try {
               name="ctaDescription"
               rows="3"
               class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-              placeholder="Get exclusive early access to Apatero's revolutionary AI creation platform..."
-            >{siteConfig.blogCTA?.description || "Get exclusive early access to Apatero's revolutionary AI creation platform. Join the select group of pioneering creators shaping the future of AI-powered content."}</textarea>
+              placeholder="Get new articles by email as soon as they are published."
+            >{siteConfig.blogCTA?.description || 'Get new articles by email as soon as they are published.'}</textarea>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -410,9 +410,9 @@ try {
               <input
                 type="text"
                 name="ctaSecondaryText"
-                value={siteConfig.blogCTA?.secondaryText || 'Limited Early Access'}
+                value={siteConfig.blogCTA?.secondaryText || ''}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="Limited Early Access"
+                placeholder="Optional"
               />
             </div>
           </div>
@@ -433,17 +433,17 @@ try {
               <input
                 type="text"
                 name="ctaStat1Number"
-                value={siteConfig.blogCTA?.stats?.[0]?.number || '1,000+'}
+                value={siteConfig.blogCTA?.stats?.[0]?.number || ''}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="1,000+"
+                placeholder="e.g. 1,000+"
               />
               <label class="block text-sm font-medium mb-2 mt-2">Stat 1 Label</label>
               <input
                 type="text"
                 name="ctaStat1Label"
-                value={siteConfig.blogCTA?.stats?.[0]?.label || 'Waitlist Members'}
+                value={siteConfig.blogCTA?.stats?.[0]?.label || ''}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="Waitlist Members"
+                placeholder="e.g. Readers"
               />
             </div>
             <div>
@@ -451,17 +451,17 @@ try {
               <input
                 type="text"
                 name="ctaStat2Number"
-                value={siteConfig.blogCTA?.stats?.[1]?.number || 'First 500'}
+                value={siteConfig.blogCTA?.stats?.[1]?.number || ''}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="First 500"
+                placeholder="e.g. 50"
               />
               <label class="block text-sm font-medium mb-2 mt-2">Stat 2 Label</label>
               <input
                 type="text"
                 name="ctaStat2Label"
-                value={siteConfig.blogCTA?.stats?.[1]?.label || 'Get Priority'}
+                value={siteConfig.blogCTA?.stats?.[1]?.label || ''}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="Get Priority"
+                placeholder="e.g. Articles"
               />
             </div>
             <div>
@@ -469,17 +469,17 @@ try {
               <input
                 type="text"
                 name="ctaStat3Number"
-                value={siteConfig.blogCTA?.stats?.[2]?.number || 'Early 2025'}
+                value={siteConfig.blogCTA?.stats?.[2]?.number || ''}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="Early 2025"
+                placeholder="e.g. Weekly"
               />
               <label class="block text-sm font-medium mb-2 mt-2">Stat 3 Label</label>
               <input
                 type="text"
                 name="ctaStat3Label"
-                value={siteConfig.blogCTA?.stats?.[2]?.label || 'Launch Date'}
+                value={siteConfig.blogCTA?.stats?.[2]?.label || ''}
                 class="w-full px-3 py-2 bg-background border border-border rounded-lg focus:outline-none focus:border-text"
-                placeholder="Launch Date"
+                placeholder="e.g. New posts"
               />
             </div>
           </div>

@@ -180,10 +180,10 @@ export async function getSiteConfig(): Promise<SiteConfig> {
   } catch (e) {
     console.error('Error loading site config:', e);
     return {
-      title: "Astro SEO Blog",
-      description: "A modern, SEO-optimized blog template",
-      url: "https://astroseoblog.com",
-      author: "Author",
+      title: "My Blog",
+      description: "A blog powered by anyCMS",
+      url: "https://example.com",
+      author: "",
       locale: "en"
     };
   }

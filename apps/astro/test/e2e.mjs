@@ -38,6 +38,29 @@ const ARTIKEL = {
   revision: 1,
 };
 
+// Spuren der Upstream-Vorlage, die auf keiner ausgelieferten Seite stehen dürfen.
+// Die Klammern verhindern, dass der Hygiene-Grep (git grep nach den Namen in
+// apps/astro) diese Zeile selbst findet.
+const FREMDMARKE = /apater[o]|astroseoblo[g]|kevingabec[i]|\/author\/kevin|Astro SEO Blog Template/i;
+
+/**
+ * robots.txt nennt genau die eigene Sitemap unter SITE_URL und sperrt Admin
+ * und API. Steht dort eine andere Domain (früher die des Template-Autors,
+ * oder die Beispiel-Domain aus site-config.json), schlägt das fehl.
+ */
+async function pruefeRobots(SITE) {
+  const antwort = await fetch(`${SITE}/robots.txt`);
+  assert.equal(antwort.status, 200, `GET /robots.txt ergab ${antwort.status}`);
+  assert.match(antwort.headers.get('content-type') ?? '', /^text\/plain/, 'robots.txt ist kein text/plain');
+  const robots = await antwort.text();
+  const sitemaps = robots.split('\n').filter((z) => /^sitemap:/i.test(z));
+  assert.deepEqual(sitemaps, [`Sitemap: ${SITE}/sitemap.xml`], `robots.txt nennt ${JSON.stringify(sitemaps)}, erwartet die eigene Sitemap`);
+  for (const pfad of ['/admin/', '/api/']) {
+    assert.match(robots, new RegExp(`^Disallow: ${pfad}$`, 'm'), `robots.txt sperrt ${pfad} nicht`);
+  }
+  return robots;
+}
+
 async function warteAuf(url, versuche = 80) {
   for (let i = 0; i < versuche; i++) {
     try {
@@ -104,6 +127,8 @@ try {
     HOST: '127.0.0.1',
     PORT: String(PORT),
     SITE_URL: SITE,
+    SITE_NAME: 'E2E Blog',
+    PUBLIC_GA_MEASUREMENT_ID: 'G-E2ETEST',
     POSTS_DIR: postsDir,
     VISIBLY_WEBHOOK_SECRET: SECRET,
     VISIBLY_API_KEY: 'lc_test',
@@ -221,10 +246,30 @@ try {
   // Die Vorlagen-Funktionen muessen den Beitrag ebenfalls kennen.
   const rss = await (await fetch(`${SITE}/rss.xml`)).text();
   assert.match(rss, /trademark-research-first-step/, 'Beitrag fehlt im RSS-Feed');
+  // Links im Feed unter SITE_URL, nicht unter `site` aus astro.config.mjs.
+  assert.ok(rss.includes(`<link>${SITE}/blog/trademark-research-first-step</link>`), `RSS-Link zeigt nicht auf SITE_URL: ${rss.match(/<item>.*?<\/item>/s)?.[0]}`);
   const sitemap = await (await fetch(`${SITE}/sitemap.xml`)).text();
   assert.match(sitemap, /trademark-research-first-step/, 'Beitrag fehlt in der Sitemap');
   const suche = await (await fetch(`${SITE}/api/search-index.json`)).text();
   assert.match(suche, /Trademark research/, 'Beitrag fehlt im Suchindex');
+
+  // --- Eigene Marke statt Upstream ------------------------------------------
+  const robots = await pruefeRobots(SITE);
+  // Startseite ist die Blog-Übersicht, betitelt mit SITE_NAME.
+  const start = await (await fetch(`${SITE}/`)).text();
+  const titel = start.match(/<title>([^<]*)<\/title>/)?.[1] ?? '';
+  assert.ok(titel.startsWith('E2E Blog'), `Titel der Startseite ist "${titel}", erwartet Beginn mit SITE_NAME`);
+  assert.match(start, /Trademark research: the first step/, 'Startseite listet den Beitrag nicht (keine Blog-Übersicht)');
+  assert.ok(start.includes('gtag/js?id=G-E2ETEST'), 'PUBLIC_GA_MEASUREMENT_ID wirkt nicht auf der Startseite');
+  assert.match(seite, /"publisher":\{"@type":"Organization","name":"E2E Blog"/, 'JSON-LD-Publisher ist nicht SITE_NAME');
+  const aboutAntwort = await fetch(`${SITE}/about`);
+  assert.equal(aboutAntwort.status, 200, `/about ergab ${aboutAntwort.status}`);
+  const about = await aboutAntwort.text();
+  assert.match(about, /About E2E Blog/, 'About-Seite nennt nicht SITE_NAME');
+  for (const [name, text] of [['Startseite', start], ['Beitrag', seite], ['About', about],
+                              ['RSS', rss], ['Sitemap', sitemap], ['robots.txt', robots]]) {
+    assert.doesNotMatch(text, FREMDMARKE, `${name} zeigt die Upstream-Marke`);
+  }
 
   assert.equal(bestaetigt.length, 1, 'Veröffentlichung wurde nicht zurückgemeldet');
   assert.equal(bestaetigt[0].published_url, `${SITE}/blog/trademark-research-first-step`);
@@ -243,7 +288,7 @@ try {
   console.log(
     entwurf
       ? `E2E ${modus} Entwurf bestanden: 202 nach %dms, MDX mit draft: true, /blog, RSS, Sitemap und Suche ohne Beitrag, keine Bestaetigung an Visibly, /data/... 404`
-      : `E2E ${modus} (VISIBLY_PUBLISH_DIRECTLY=${veroeffentlichen ?? 'nicht gesetzt'}) bestanden: 202 nach %dms, MDX im Vorlagen-Format, Beitrag in Seite, RSS, Sitemap und Suche, URL zurueckgemeldet, /data/... 404`,
+      : `E2E ${modus} (VISIBLY_PUBLISH_DIRECTLY=${veroeffentlichen ?? 'nicht gesetzt'}) bestanden: 202 nach %dms, MDX im Vorlagen-Format, Beitrag in Seite, RSS, Sitemap und Suche, URL zurueckgemeldet, /data/... 404, robots.txt mit eigener Sitemap, Startseite = Blog-Übersicht mit SITE_NAME, keine Upstream-Marke`,
     dauer,
   );
 } finally {
@@ -302,6 +347,10 @@ async function ohneDaten(PORT) {
     const canonical = (await start.text()).match(/<link rel="canonical" href="([^"]+)"/)?.[1];
     assert.equal(canonical, `${SITE}/`, `Canonical ist ${canonical}, erwartet SITE_URL`);
 
+    // site-config.json nennt https://example.com, robots.txt muss trotzdem
+    // die Sitemap unter SITE_URL ankündigen.
+    assert.doesNotMatch(await pruefeRobots(SITE), /example\.com/, 'robots.txt nennt die Domain aus site-config.json statt SITE_URL');
+
     const blog = await fetch(`${SITE}/blog`);
     assert.equal(blog.status, 200, `/blog ergab ${blog.status} bei unvollständiger site-config.json`);
     assert.match(await blog.text(), /No blog posts yet\./, 'Ohne POSTS_DIR ist /blog nicht leer');
@@ -334,7 +383,7 @@ async function ohneDaten(PORT) {
     assert.equal(gespeichert.title, 'Gespeichert', 'Einstellungen landen nicht in site-config.json');
 
     assert.doesNotMatch(log, /Cannot read properties of undefined/, `Server-Log: ${log}`);
-    console.log('E2E ohne Daten bestanden: Startseite und /blog 200 trotz unvollständiger site-config.json, Canonical aus SITE_URL, Speichern lässt site-config.ts unverändert');
+    console.log('E2E ohne Daten bestanden: Startseite und /blog 200 trotz unvollständiger site-config.json, Canonical und robots.txt aus SITE_URL, Speichern lässt site-config.ts unverändert');
   } catch (fehler) {
     // Stürzt der Server ab, steht die Ursache erst nach seinem Ende im Log.
     if (server && server.exitCode === null) {

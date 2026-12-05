@@ -43,15 +43,6 @@ export interface Translations {
   comfyUIWorkflowsProductionReady: string;
   comfyUIWorkflowsButton: string;
 
-  // CTAs - Apatero Alternative
-  apateroAltTitle: string;
-  apateroAltDescription: string;
-  apateroAltZeroSetup: string;
-  apateroAltSameQuality: string;
-  apateroAltStartQuick: string;
-  apateroAltButton: string;
-  apateroAltNoCard: string;
-
   // CTAs - Course/Blog CTA
   courseTitle: string;
   courseDescription: string;
@@ -121,13 +112,6 @@ try {
       comfyUIWorkflowsMITLicense: 'MIT License',
       comfyUIWorkflowsProductionReady: 'Production Ready',
       comfyUIWorkflowsButton: 'Star & Try Workflows',
-      apateroAltTitle: 'Want to skip the complexity?',
-      apateroAltDescription: 'gives you professional AI results instantly with no technical setup required.',
-      apateroAltZeroSetup: 'Zero setup',
-      apateroAltSameQuality: 'Same quality',
-      apateroAltStartQuick: 'Start in 30 seconds',
-      apateroAltButton: 'Try Apatero Free',
-      apateroAltNoCard: 'No credit card required',
       courseTitle: 'Create Your First Mega-Realistic AI Influencer in 51 Lessons',
       courseDescription: 'Create ultra-realistic AI influencers with lifelike skin details, professional selfies, and complex scenes.',
       courseSocialProof: 'Join 115 other course members',

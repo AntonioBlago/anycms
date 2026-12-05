@@ -69,7 +69,7 @@ const splitContentForCTAs = (html: string) => {
   const firstSplitPoint = Math.min(3, Math.floor(totalParagraphs * 0.15));
   // CTA #2: GitHub workflows at ~35% (free value, builds trust)
   const secondSplitPoint = Math.floor(totalParagraphs * 0.35);
-  // CTA #3: Apatero alternative at ~50% (for readers who want no-code)
+  // CTA #3 at ~50%
   const thirdSplitPoint = Math.floor(totalParagraphs * 0.50);
   // CTA #4: Main course CTA at ~65% (MAIN conversion - after value delivered)
   const fourthSplitPoint = Math.floor(totalParagraphs * 0.65);
@@ -218,7 +218,7 @@ const languagePrefix = getLanguagePrefix(lang);
     {/* Article Content - Part 3 (35-50%) */}
     <div class="prose-custom" set:html={betweenSecondThird} />
 
-    {/* CTA #3 - Apatero Alternative (50%) - No-code option */}
+    {/* CTA #3 (50%) */}
 
     {/* Article Content - Part 4 (50-65%) */}
     <div class="prose-custom" set:html={betweenThirdFourth} />
@@ -312,13 +312,13 @@ const languagePrefix = getLanguagePrefix(lang);
     "dateModified": post.data.updateDate ? post.data.updateDate.toISOString() : post.data.publishDate.toISOString(),
     "author": {
       "@type": authorInfo ? "Person" : "Organization",
-      "name": authorInfo?.name || "Apatero Team",
+      "name": authorInfo?.name || SITE_CONFIG.title,
       "url": authorInfo ? `${SITE_CONFIG.url}/author/${post.data.author}` : SITE_CONFIG.url,
       ...(authorInfo?.avatar && { "image": authorInfo.avatar })
     },
     "publisher": {
       "@type": "Organization",
-      "name": "Apatero",
+      "name": SITE_CONFIG.title,
       "url": SITE_CONFIG.url,
       "logo": {
         "@type": "ImageObject",
