@@ -179,8 +179,6 @@
 - `npm run dev` - Start development server
 - `npm run build` - Build for production
 - `npm run preview` - Preview production build
-- `npm run update-posts` - Update sitemap and search index
-- Pre-commit hooks available for automation
 
 ---
 
@@ -446,7 +444,6 @@ Located at `/admin/` - a lightweight content management system:
 │   ├── components/
 │   │   ├── blog/           # Blog-specific components
 │   │   ├── common/         # Shared components (Header, Footer)
-│   │   ├── landing/        # Landing page sections
 │   │   └── search/         # Search functionality
 │   │
 │   ├── layouts/

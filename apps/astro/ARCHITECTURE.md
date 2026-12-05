@@ -60,7 +60,6 @@ astro-seo-blog-template/
 │   │       └── seo-settings.json   # SEO settings
 │   │
 │   ├── blog-images/            # Post images
-│   ├── robots.txt              # Search engine directives
 │   └── favicon.svg             # Site icon
 │
 ├── src/
@@ -83,13 +82,6 @@ astro-seo-blog-template/
 │   │   │   ├── Footer.astro
 │   │   │   ├── ThemeToggle.astro
 │   │   │   └── LanguageSwitcher.astro
-│   │   │
-│   │   ├── landing/            # Landing page sections
-│   │   │   ├── HeroSection.astro
-│   │   │   ├── ShowcaseSection.astro
-│   │   │   ├── ProcessSection.astro
-│   │   │   ├── FAQSection.astro
-│   │   │   └── BlogSection.astro
 │   │   │
 │   │   ├── search/             # Search functionality
 │   │   │   └── SearchModal.astro
@@ -142,7 +134,8 @@ astro-seo-blog-template/
 │   │   ├── page/
 │   │   │   └── [page].astro    # Pagination
 │   │   │
-│   │   ├── index.astro         # Homepage
+│   │   ├── index.astro         # Homepage (blog overview)
+│   │   ├── robots.txt.ts       # robots.txt, sitemap from SITE_URL
 │   │   ├── about.astro         # About page
 │   │   ├── 404.astro           # Not found page
 │   │   ├── [...slug].astro     # Catch-all route
@@ -161,11 +154,6 @@ astro-seo-blog-template/
 │   │   └── site-config.ts      # Site configuration (from JSON)
 │   │
 │   └── env.d.ts                # TypeScript environment types
-│
-├── scripts/                    # Build and maintenance scripts
-│   ├── update-posts.js         # Update sitemap/search after new posts
-│   ├── pre-commit-hook.sh      # Git pre-commit hook
-│   └── README.md               # Scripts documentation
 │
 ├── .github/                    # GitHub-specific files
 │   ├── workflows/
@@ -561,7 +549,3 @@ npm outdated  # Check for major updates
 - Check localStorage
 - Verify Tailwind dark mode config
 - Inspect CSS classes
-
----
-
-**Built with ❤️ by [Kevin Gabeci](https://kevingabeci.com) at [Apatero](https://apatero.com)**

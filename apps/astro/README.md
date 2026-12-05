@@ -1,35 +1,10 @@
-# Astro SEO Blog Template
+# Astro starter for anyCMS
 
-A modern, feature-rich, and SEO-optimized blog template built with [Astro](https://astro.build). Perfect for developers, writers, and content creators who want a fast, scalable, and easily customizable blogging platform with a built-in CMS.
-
-## Why Choose This Template?
-
-- **Zero Configuration** - Works out of the box with sensible defaults
-- **Built-in CMS** - No external CMS needed, manage everything from the dashboard
-- **File-Based** - No database required, all content stored as files
-- **Production Ready** - Secure session management, ENV authentication, and security best practices
-- **100 Lighthouse Score** - Optimized for performance, SEO, accessibility, and best practices
-- **Fully Customizable** - Modern monochromatic design that's easy to brand
-
-## Screenshots
-
-### Single Blog Page
-![Single Blog Page](./public/Single%20Blog%20Page.png)
-
-### Search Component
-![Search Component](./public/Search%20Component.png)
-
-### Dark Mode
-![Dark Mode](./public/Dark%20Mode.png)
-
-### Language Switcher
-![Language Switcher Component](./public/Language%20Switcher%20Component.png)
-
-### Admin CMS Dashboard
-![CMS Dashboard](./public/CMS%20Dashboard.png)
-
-### Author Page
-![Author Page](./public/Author%20Page.png)
+An SEO blog built with [Astro](https://astro.build): admin UI, search, RSS,
+sitemap, multi-language support, and the Visibly webhook that delivers approved
+articles. It is based on an open-source template under the MIT license; credit
+and license text in [NOTICE](NOTICE), the upstream project and what was moved
+out of this README in [UPSTREAM.md](UPSTREAM.md).
 
 ## Features
 
@@ -78,48 +53,55 @@ A modern, feature-rich, and SEO-optimized blog template built with [Astro](https
 
 ## Quick Start
 
-1. **Clone the repository**
+Node 22, the version CI and the Dockerfile use. The starter imports the
+connector from this monorepo, so the connector is built first.
+
+1. **Clone anyCMS and build the connector**
    ```bash
-   git clone https://github.com/Apatero-Org/astro-seo-blog-template.git
-   cd astro-seo-blog-template
+   git clone https://github.com/AntonioBlago/anycms.git
+   cd anycms/packages/ai-automation-connector
+   npm ci && npm run build
    ```
+   Skipping this also works: `npm run build` in the app builds the connector
+   when its `dist` is missing (`prebuild`).
 
-2. **Install dependencies**
+2. **Install, build and test the starter**
    ```bash
-   npm install
+   cd ../../apps/astro
+   npm ci
+   npm run build
+   node test/e2e.mjs
    ```
+   `npm ci` installs exactly the committed lockfile and leaves the working tree
+   clean. The end-to-end test starts the built server, sends a signed webhook
+   and checks the article page, RSS, sitemap, search, robots.txt and the start
+   page.
 
-3. **Set up environment variables**
-
-   Create a `.env` file in the root directory:
-   ```env
-   # Admin Authentication (Required for /admin access)
-   ADMIN_EMAIL=admin@yourdomain.com
-   ADMIN_PASS=your-secure-password
-
-   # Analytics (Optional)
-   GA_MEASUREMENT_ID=G-XXXXXXXXXX
-   ```
-
-4. **Configure your site**
-
-   Edit `public/data/settings/site-config.json` to customize your blog:
-   ```json
-   {
-     "title": "Your Blog Title",
-     "description": "Your blog description",
-     "url": "https://yourdomain.com"
-   }
-   ```
-
-5. **Start development server**
+3. **Run it locally**
    ```bash
    npm run dev
    ```
+   - Blog: `http://localhost:4321` (the start page is the blog overview)
+   - Admin: `http://localhost:4321/admin`, with `ADMIN_EMAIL` and `ADMIN_PASS`
 
-6. **Access your blog**
-   - **Frontend**: `http://localhost:4321`
-   - **Admin Dashboard**: `http://localhost:4321/admin` (use credentials from `.env`)
+4. **Set the variables**, on Railway under Variables, locally in the shell
+   environment. `ADMIN_EMAIL` and `ADMIN_PASS` may also go into
+   `apps/astro/.env`; everything else is read from the process environment.
+
+   | Variable | What it does |
+   |---|---|
+   | `SITE_URL` | Public base URL. Canonical URLs, sitemap, RSS and robots.txt use it |
+   | `SITE_NAME` | Site title: browser tab, footer, feed, JSON-LD publisher |
+   | `SITE_DESCRIPTION` | Description on the start page and in the feed |
+   | `ADMIN_EMAIL`, `ADMIN_PASS` | Login for `/admin`; without both the admin stays locked |
+   | `PUBLIC_GA_MEASUREMENT_ID` | Optional Google Analytics id (`G-...`), overrides `gaId` in `site-config.json` |
+   | `VISIBLY_WEBHOOK_SECRET`, `VISIBLY_API_KEY` | The connection to Visibly |
+
+   All variables, including `POSTS_DIR`, `ARTICLE_STORE` and
+   `VISIBLY_PUBLISH_DIRECTLY`:
+   [root README](../../README.md#3-deploy-your-connector-with-the-same-secret).
+
+5. **Deploy on Railway**, see [Deployment](#deployment).
 
 ## Admin Dashboard Access
 
@@ -158,12 +140,11 @@ The admin CMS is protected by secure session-based authentication:
 │   │   └── i18n/              # UI translations (translations.json)
 │   ├── blog-images/            # Blog post images
 │   │   └── metadata/          # Image metadata (alt text, captions)
-│   └── Favicon.png            # Site favicon
+│   └── favicon.svg            # Site favicon
 ├── src/
 │   ├── components/
 │   │   ├── blog/              # Blog-specific components
 │   │   ├── common/            # Shared components (Header, Footer)
-│   │   ├── landing/           # Landing page sections
 │   │   ├── search/            # Search functionality
 │   │   └── seo/               # SEO components
 │   ├── layouts/
@@ -176,7 +157,8 @@ The admin CMS is protected by secure session-based authentication:
 │   │   ├── [lang]/            # Language-specific routes
 │   │   ├── author/            # Author archive pages
 │   │   ├── about.astro        # About page
-│   │   └── index.astro        # Landing page
+│   │   ├── robots.txt.ts      # robots.txt, sitemap under SITE_URL
+│   │   └── index.astro        # Start page (blog overview)
 │   ├── lib/                   # Utility functions
 │   │   ├── session.ts         # Session management
 │   │   ├── posts.ts           # Post utilities
@@ -253,7 +235,9 @@ Create the same file structure in language subdirectories:
 
 ### Site Settings
 
-Edit `public/data/settings/site-config.json`:
+Edit `public/data/settings/site-config.json`. `SITE_URL`, `SITE_NAME`,
+`SITE_DESCRIPTION` and `PUBLIC_GA_MEASUREMENT_ID` override it
+(`src/data/site-config.ts`).
 
 - **Site Information**: Title, description, URL
 - **Social Links**: Twitter, GitHub, LinkedIn, Instagram, YouTube, Discord
@@ -272,7 +256,6 @@ Edit `public/data/i18n/translations.json` to customize UI text in all 12 support
 
 Edit `astro.config.mjs` for build and deployment settings:
 
-- Site URL
 - Trailing slash behavior
 - Server configuration
 - Image optimization
@@ -281,7 +264,7 @@ Edit `astro.config.mjs` for build and deployment settings:
 
 | Command | Action |
 | :------ | :----- |
-| `npm install` | Install dependencies |
+| `npm ci` | Install the locked dependencies |
 | `npm run dev` | Start dev server at `localhost:4321` |
 | `npm run build` | Build production site to `./dist/` |
 | `npm run preview` | Preview production build locally |
@@ -290,51 +273,27 @@ Edit `astro.config.mjs` for build and deployment settings:
 
 ## Deployment
 
-This template uses the Node.js adapter for server-side rendering. Deploy to any platform that supports Node.js:
+This starter runs on **Railway** only. It is a Node server (`@astrojs/node`,
+standalone), not a static site: Visibly delivers articles at runtime, which
+needs the server and a persistent volume. Static hosting on Vercel or Netlify
+does not fit.
 
-### Vercel (Recommended)
-1. Connect your GitHub repository to Vercel
-2. Add environment variables in Vercel dashboard
-3. Deploy automatically on every push
+1. New Railway project from your copy of anyCMS.
+2. Set `RAILWAY_DOCKERFILE_PATH` to `apps/astro/Dockerfile`. The build context
+   is the repository root; the image builds the connector itself.
+3. Add a volume mounted at `/data`. Articles land in `POSTS_DIR` (default
+   `/data/posts`); without the volume they are gone after the next deploy.
+4. Set the variables from step 4 of the Quick Start, at least `SITE_URL`,
+   `VISIBLY_WEBHOOK_SECRET`, `VISIBLY_API_KEY`, `ADMIN_EMAIL` and `ADMIN_PASS`.
+5. Open `https://<your-domain>/robots.txt`: the `Sitemap:` line must show your
+   own domain.
 
-### Netlify
-1. Build command: `npm run build`
-2. Publish directory: `dist`
-3. Add environment variables in Netlify dashboard
-4. Deploy
+The full walk-through, including the connection test in Visibly:
+[root README](../../README.md#start-building).
 
-### Railway / Render / DigitalOcean
-1. Connect your repository
-2. Set environment variables
-3. Build command: `npm run build`
-4. Start command: `npm run start`
-
-### Custom Server
-```bash
-npm run build
-npm run start
-```
-
-### Environment Variables (Required for Production)
-
-**IMPORTANT**: Set these environment variables in your hosting platform:
-
-```env
-# Admin Authentication (REQUIRED)
-ADMIN_EMAIL=admin@yourdomain.com
-ADMIN_PASS=your-secure-password
-
-# Analytics (Optional)
-GA_MEASUREMENT_ID=G-XXXXXXXXXX
-
-# Node Environment
-NODE_ENV=production
-```
-
-**Security Checklist:**
-- Change default admin credentials
-- Use strong passwords (16+ characters recommended)
-- Enable HTTPS on your hosting platform
+**Security checklist:**
+- Use a strong admin password (16+ characters)
+- Enable HTTPS on your domain
 - Never commit `.env` files to version control
 
 ## Multi-language Support
@@ -380,93 +339,6 @@ This template supports **12 languages** out of the box with automatic routing an
 
 Edit `src/config/languages.ts` to add language definitions, and add translations to `public/data/i18n/translations.json`.
 
-## Performance
-
-This template is built for speed and achieves exceptional performance scores:
-
-### Lighthouse Scores
-- **Performance**: 100
-- **Accessibility**: 100
-- **Best Practices**: 100
-- **SEO**: 100
-
-### Key Optimizations
-- **Static-First**: Astro generates static HTML for fast initial loads
-- **Partial Hydration**: Only hydrate interactive components
-- **Image Optimization**: Automatic image optimization and lazy loading
-- **Code Splitting**: Automatic code splitting per route
-- **Minimal JavaScript**: Ships minimal JS to the browser
-- **Critical CSS**: Inlines critical CSS for faster rendering
-
-### Load Times
-- **First Contentful Paint (FCP)**: <0.5s
-- **Largest Contentful Paint (LCP)**: <1.0s
-- **Time to Interactive (TTI)**: <1.5s
-
----
-
-## Premium Version (Coming Soon)
-
-We're developing a **Premium version** of this template with advanced AI-powered features for professional content creators and businesses.
-
-### Premium Features
-
-#### Multiple Theme Variants
-- **5+ Professional Themes**: Choose from modern, minimal, magazine, corporate, and creative designs
-- **One-Click Theme Switching**: Change your entire site's look instantly
-- **Custom Color Schemes**: Advanced theming with CSS variables
-- **Layout Options**: Multiple blog layouts (grid, list, masonry, cards)
-
-#### AI-Powered Content Pipeline
-A complete end-to-end AI content generation system:
-
-1. **Research & Topic Discovery**
-   - AI-powered keyword research and trend analysis
-   - Competitor content analysis
-   - Content gap identification
-   - Topic clustering and content calendar suggestions
-
-2. **Content Generation**
-   - AI article drafting with your brand voice
-   - Automatic outline generation
-   - Multi-language content generation
-   - Tone and style customization
-
-3. **AI Image Generation**
-   - Automatic hero image generation for posts
-   - Custom illustrations and graphics
-   - Social media image variants (OG images, Twitter cards)
-   - Image optimization and alt text generation
-
-4. **SEO Analysis & Optimization**
-   - Real-time SEO scoring as you write
-   - Keyword density analysis
-   - Readability scoring
-   - Meta description optimization
-   - Internal linking suggestions
-   - Schema markup recommendations
-
-5. **One-Click Publishing**
-   - Review AI-generated content
-   - Make edits in the visual editor
-   - Auto-generate translations
-   - Schedule or publish instantly
-
-### Premium Admin Dashboard
-- **AI Writing Assistant**: Generate content directly in the editor
-- **Content Analytics**: Track post performance and engagement
-- **A/B Testing**: Test different headlines and images
-- **Bulk Operations**: Manage multiple posts at once
-- **Advanced Scheduling**: Content calendar with drag-and-drop
-
-### Who Is Premium For?
-- Content agencies managing multiple blogs
-- Businesses scaling content production
-- Professional bloggers and creators
-- Marketing teams needing consistent output
-- Anyone who wants to 10x their content creation
-
-
 ## FAQ
 
 ### How do I change the admin password?
@@ -479,7 +351,7 @@ Yes! While this template has a built-in CMS, you can integrate any headless CMS 
 Yes! All content is stored as files (MDX for posts, JSON for settings). No database required.
 
 ### How do I add Google Analytics?
-Set the `GA_MEASUREMENT_ID` in your site config JSON or as an environment variable.
+Set `gaId` in `public/data/settings/site-config.json` or the environment variable `PUBLIC_GA_MEASUREMENT_ID`.
 
 ### Can I customize the design?
 Absolutely! The template uses Tailwind CSS. Customize colors, fonts, and styles in `tailwind.config.mjs` and component files.
@@ -495,38 +367,20 @@ Yes! Built-in SEO features include:
 - Semantic HTML
 
 ### How do I deploy to production?
-See the [Deployment](#deployment) section above. Most platforms (Vercel, Netlify) offer one-click deployment.
+On Railway, see the [Deployment](#deployment) section above.
 
 ### Can I monetize my blog?
 Yes! The template includes built-in blog CTA sections where you can add affiliate links, course promotions, or other monetization methods.
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
+Issues and pull requests for this starter go to
+[anyCMS](https://github.com/AntonioBlago/anycms).
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Support
-
-- **Documentation**: [Astro Documentation](https://docs.astro.build)
-- **Issues**: [GitHub Issues](https://github.com/Apatero-Org/astro-seo-blog-template/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/Apatero-Org/astro-seo-blog-template/discussions)
-
-## Show Your Support
-
-If you find this template useful, please consider:
-- Starring the repository
-- Reporting bugs or issues
-- Suggesting new features
-- Contributing to the codebase
+MIT. anyCMS: [LICENSE](../../LICENSE). The upstream template's copyright
+notice and license text: [NOTICE](NOTICE).
 
 ## Acknowledgments
 
@@ -536,7 +390,3 @@ Built with:
 - [MDX](https://mdxjs.com) - Markdown for the component era
 
 Special thanks to the Astro and open-source community.
-
----
-
-Made with ❤️ by [Kevin Gabeci](https://kevingabeci.com) · Part of the [Apatero](https://github.com/Apatero-Org) organization

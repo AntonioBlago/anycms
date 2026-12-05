@@ -146,6 +146,7 @@ Pick yours in step 2:
 | `VISIBLY_AUTHOR` | no | Astro only. Author id from `public/data/authors/authors.json`. Default `admin` |
 | `ADMIN_EMAIL` | no | Astro only. Login for the admin UI at `/admin`; without it and `ADMIN_PASS` the admin stays locked |
 | `ADMIN_PASS` | no | Astro only. Password for that login |
+| `PUBLIC_GA_MEASUREMENT_ID` | no | Astro only. Google Analytics id (`G-...`), overrides `gaId` in `site-config.json` |
 
 Flask also reads `CONTENTPILOT_WEBHOOK_SECRET`, the name its SDK expects. Set
 both to the same value.
@@ -329,12 +330,13 @@ one.
 
 The Astro starter is the
 [astro-seo-blog-template](https://github.com/kevingabeci/astro-seo-blog-template)
-(MIT, by Apatero) with the connector wired in. Two changes were necessary, both
-marked `ANYCMS PATCH` in the source and explained in
+(MIT, by Apatero) with the connector wired in. The changes are marked
+`ANYCMS PATCH` in the source and explained in
 [`apps/astro/NOTICE`](apps/astro/NOTICE): blog pages render on the server
-instead of at build time, and the post directory became configurable. Without
-the first, an article delivered at runtime would only appear after the next
-deploy.
+instead of at build time, the post directory became configurable, drafts and
+raw data stay private, and a deployed site shows its own name and its own
+sitemap in robots.txt instead of the template's. Without the first, an article
+delivered at runtime would only appear after the next deploy.
 
 ---
 
@@ -399,9 +401,18 @@ cd apps/nextjs && DATABASE_URL=$PG node test/e2e.mjs
 
 Each end-to-end test runs the real server, sends a signed webhook, answers from
 a fake Visibly, and asserts that the response arrives in milliseconds, the
-article lands on the page, and the URL is reported back. They also check the
-blog around it: canonical URLs, JSON-LD, category and tag pages, RSS, sitemap,
-robots, search index, pagination, and that the stylesheet actually ships.
+article lands on the page, and the URL is reported back. Around that, each
+checks a different part of its blog:
+
+- **Next.js and Flask:** canonical URL, JSON-LD, category and tag pages, RSS,
+  sitemap, robots.txt, search index, pagination, and that the stylesheet
+  actually ships.
+- **Astro:** canonical URL, RSS (links under `SITE_URL`), sitemap, search
+  index, robots.txt naming the sitemap under `SITE_URL`, start page titled
+  with `SITE_NAME` and free of the upstream template's brand, JSON-LD
+  publisher, drafts staying hidden, raw files under `/data/` answering 404,
+  and a start without site data. JSON-LD validity, category and tag pages,
+  pagination and the stylesheet are not checked there.
 
 That is not decoration. These tests caught, on their first run:
 

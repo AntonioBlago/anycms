@@ -8,15 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- The start page is the blog overview, titled from `SITE_NAME`/`site-config.json`,
+  instead of a landing page for the template. About page, footer, JSON-LD publisher
+  and the per-language blog titles use the site's own name.
+- `PUBLIC_GA_MEASUREMENT_ID` sets the Google Analytics id for the public pages too.
+- The README starts from anyCMS (clone, connector, `npm ci`, E2E, Railway); the
+  upstream sections moved to `UPSTREAM.md`, the upstream license text into `NOTICE`.
 - Visibly articles go live directly by default. Only `VISIBLY_PUBLISH_DIRECTLY=false`
   stores them as drafts; previously drafts were the default.
 - A draft no longer reports its URL to Visibly. Before, Visibly marked the article
   published while the reported URL answered 404.
 
 ### Fixed
+- `robots.txt` is a route and announces the site's own sitemap under `SITE_URL`;
+  the static file named the template author's domain.
+- RSS links use `SITE_URL` without trailing slash; `site` in `astro.config.mjs`
+  pointed at the template's demo domain and took precedence.
+- The sitemap no longer lists the template author's page `/author/kevin`.
 - Drafts answer 404 at `/blog/<slug>` and `/<lang>/blog/<slug>` instead of rendering.
 - The build no longer ships `public/data` as static files (`postbuild`), so settings,
   authors and posts, drafts included, are not readable as raw files under `/data/`.
+
+### Removed
+- Screenshots, the template's logo used as favicon (now a neutral `favicon.svg`),
+  its sample images, the unused landing sections and the static-build helper
+  `scripts/update-posts.js`, which wrote a robots.txt with the template's sitemap.
 
 ## [1.0.0] - 2025-01-29
 
