@@ -1,13 +1,14 @@
 # Monorepo: der Connector wird mitgebaut, Build-Kontext ist die Repo-Wurzel.
+# npm ci installiert genau die versionierten Lockfiles, nichts Neueres.
 FROM node:22-alpine AS build
 WORKDIR /repo
 
-COPY packages/ai-automation-connector/package.json packages/ai-automation-connector/tsconfig.json ./packages/ai-automation-connector/
+COPY packages/ai-automation-connector/package.json packages/ai-automation-connector/package-lock.json packages/ai-automation-connector/tsconfig.json ./packages/ai-automation-connector/
 COPY packages/ai-automation-connector/src ./packages/ai-automation-connector/src
-RUN cd packages/ai-automation-connector && npm install --no-audit --no-fund && npm run build
+RUN cd packages/ai-automation-connector && npm ci --no-audit --no-fund && npm run build
 
-COPY apps/astro/package.json ./apps/astro/
-RUN cd apps/astro && npm install --no-audit --no-fund
+COPY apps/astro/package.json apps/astro/package-lock.json ./apps/astro/
+RUN cd apps/astro && npm ci --no-audit --no-fund
 COPY apps/astro ./apps/astro
 RUN cd apps/astro && npm run build
 

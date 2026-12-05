@@ -1,0 +1,13 @@
+# Build-Kontext ist die Repo-Wurzel. Lokale Installationen und Builds dürfen
+# nicht ins Image rutschen, sonst baut Docker auf dem Rechner etwas anderes als
+# Railway aus dem frischen Checkout.
+.git
+**/node_modules
+**/dist
+**/.next
+**/.astro
+**/__pycache__
+**/.venv
+**/venv
+**/.env
+**/.env.local

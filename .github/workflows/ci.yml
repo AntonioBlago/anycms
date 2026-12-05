@@ -34,15 +34,40 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Connector bauen (Voraussetzung für die App)
-        working-directory: packages/ai-automation-connector
-        run: npm ci && npm run build
+      # Bewusst ohne eigenen Connector-Schritt: prebuild der App baut ihn,
+      # wenn dist fehlt. So läuft auch Vercel mit Root Directory apps/nextjs.
+      - name: Installieren
+        working-directory: apps/${{ matrix.app }}
+        run: npm ci
+      - name: Keine kritische Sicherheitslücke
+        if: matrix.app == 'nextjs'
+        working-directory: apps/${{ matrix.app }}
+        run: npm audit --omit=dev --audit-level=critical
       - name: App bauen
         working-directory: apps/${{ matrix.app }}
-        run: npm ci && npm run build
+        run: npm run build
       - name: End-to-End
         working-directory: apps/${{ matrix.app }}
         run: node test/e2e.mjs
+      - name: npm install hinterlässt einen sauberen Arbeitsbaum
+        working-directory: apps/${{ matrix.app }}
+        run: |
+          npm install --no-audit --no-fund
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+      - name: Negativfall, kaputter Connector bricht den Build ab
+        run: |
+          rm -rf packages/ai-automation-connector/dist
+          echo 'export const kaputt: number = "kein Typ";' >> packages/ai-automation-connector/src/index.ts
+          # Zweiter Versuch: noEmitOnError lässt kein halbes dist liegen, das
+          # prebuild beim nächsten Lauf für fertig hielte.
+          for versuch in 1 2; do
+            if (cd apps/${{ matrix.app }} && npm run build); then
+              echo "Build lief trotz kaputtem Connector durch (Versuch $versuch)"; exit 1
+            fi
+            test ! -e packages/ai-automation-connector/dist/index.js
+          done
+          echo "Build bricht wie erwartet ab"
 
   flask:
     runs-on: ubuntu-latest
@@ -58,6 +83,43 @@ jobs:
           python test_e2e.py
           python test_store.py
 
+  # Genau das, was Railway baut: Image aus der Repo-Wurzel, dann der Container
+  # mit Standardwerten. Fängt fehlende Pfade im Dockerfile und tote Container.
+  docker:
+    name: docker ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: astro
+            pruefungen: "/=200"
+          - app: nextjs
+            pruefungen: "/=200 /api/visibly/webhook=405"
+          - app: flask
+            pruefungen: "/=200"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image bauen
+        run: docker build -f apps/${{ matrix.app }}/Dockerfile -t anycms-${{ matrix.app }} .
+      - name: Container starten und abfragen
+        env:
+          PRUEFUNGEN: ${{ matrix.pruefungen }}
+        run: |
+          docker run -d --name app -p 8080:8080 anycms-${{ matrix.app }}
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null http://127.0.0.1:8080/ && break
+            sleep 1
+          done
+          fehler=0
+          for p in $PRUEFUNGEN; do
+            pfad=${p%=*}; soll=${p#*=}
+            ist=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$pfad")
+            echo "GET $pfad: $ist (erwartet $soll)"
+            [ "$ist" = "$soll" ] || fehler=1
+          done
+          [ "$fehler" = 0 ] || { docker logs app; exit 1; }
+
   hygiene:
     runs-on: ubuntu-latest
     steps:
@@ -65,6 +127,11 @@ jobs:
       - name: Keine privaten Mailadressen in ausgelieferten Beispieldaten
         run: |
           ! git grep -nE '[A-Za-z0-9._%+-]+@(gmail|googlemail|outlook|hotmail|yahoo|icloud|gmx|web)\.' -- 'apps/*/public/**' 'apps/*/src/data/**'
+      # Das Paket heißt seit de09d29 ai-automation-connector. Die Klammer
+      # verhindert, dass diese Zeile sich selbst findet.
+      - name: Kein Verweis auf den alten Paketpfad
+        run: |
+          ! git grep -n 'connector[-]node'
       - name: Keine Inhalte der Template-Marke in den Beispieldaten
         run: |
           ! git grep -niE 'apatero' -- 'apps/*/public/data/**' 'apps/*/src/data/**'
