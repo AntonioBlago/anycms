@@ -58,6 +58,43 @@ jobs:
           python test_e2e.py
           python test_store.py
 
+  # Genau das, was Railway baut: Image aus der Repo-Wurzel, dann der Container
+  # mit Standardwerten. Fängt fehlende Pfade im Dockerfile und tote Container.
+  docker:
+    name: docker ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: astro
+            pruefungen: "/=200"
+          - app: nextjs
+            pruefungen: "/=200 /api/visibly/webhook=405"
+          - app: flask
+            pruefungen: "/=200"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image bauen
+        run: docker build -f apps/${{ matrix.app }}/Dockerfile -t anycms-${{ matrix.app }} .
+      - name: Container starten und abfragen
+        env:
+          PRUEFUNGEN: ${{ matrix.pruefungen }}
+        run: |
+          docker run -d --name app -p 8080:8080 anycms-${{ matrix.app }}
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null http://127.0.0.1:8080/ && break
+            sleep 1
+          done
+          fehler=0
+          for p in $PRUEFUNGEN; do
+            pfad=${p%=*}; soll=${p#*=}
+            ist=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$pfad")
+            echo "GET $pfad: $ist (erwartet $soll)"
+            [ "$ist" = "$soll" ] || fehler=1
+          done
+          [ "$fehler" = 0 ] || { docker logs app; exit 1; }
+
   hygiene:
     runs-on: ubuntu-latest
     steps:
