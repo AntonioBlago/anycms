@@ -152,10 +152,13 @@ try {
   for (let i = 0; i < 40; i++) {
     try {
       mdx = await readFile(path.join(postsDir, 'trademark-research-first-step.mdx'), 'utf8');
-      break;
-    } catch { await new Promise((r) => setTimeout(r, 250)); }
+      // writeFile legt die Datei an, bevor es schreibt: eine leere oder halbe
+      // Datei zählt nicht. Der Artikeltext steht am Ende.
+      if (mdx.includes('Research comes before filing')) break;
+    } catch { /* noch nicht da */ }
+    await new Promise((r) => setTimeout(r, 250));
   }
-  assert.ok(mdx, 'Kein MDX geschrieben');
+  assert.ok(mdx.includes('Research comes before filing'), `Kein vollständiges MDX geschrieben: ${JSON.stringify(mdx)}`);
   // Genau diese Felder liest die Vorlage; fehlt eines, faellt der Post aus
   // Suche, RSS oder Kategorie-Seiten heraus, ohne dass es auffaellt.
   for (const feld of ['title:', 'description:', 'publishDate:', 'updateDate:',
