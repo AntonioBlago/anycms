@@ -19,3 +19,12 @@ Changes made for anycms, all marked "ANYCMS PATCH" in the source:
 3. src/lib/visibly-storage.ts, src/pages/api/visibly/webhook.ts (new)
    The connector itself: HMAC verification, immediate 202, background pull, and
    writing articles in this template's own MDX frontmatter format.
+
+4. src/pages/blog/[slug].astro, src/pages/[lang]/blog/[slug].astro,
+   package.json (postbuild)
+   Drafts answer 404 instead of rendering: getBlogPost also returns drafts for
+   the admin editor, and with change 2 every slug reaches the page. postbuild
+   removes dist/client/data, because Astro copies public/ into the build and the
+   Node adapter serves static files before the app: settings and every post
+   present at build time, drafts included, were readable as raw JSON and MDX
+   under /data/. The app still reads public/data and POSTS_DIR from disk.

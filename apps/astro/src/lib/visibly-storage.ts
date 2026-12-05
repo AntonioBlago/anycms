@@ -68,7 +68,7 @@ export interface StoredPost {
 export interface StoreOptions {
   siteUrl: string;
   postsDir?: string;
-  /** Posts arrive as drafts unless told otherwise. */
+  /** Store as a draft, hidden from the blog. Default false. */
   draft?: boolean;
   /** Author id from the template's authors list. */
   author?: string;

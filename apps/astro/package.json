@@ -23,6 +23,7 @@
     "dev": "astro dev",
     "start": "HOST=0.0.0.0 PORT=${PORT:-8080} node ./dist/server/entry.mjs",
     "build": "astro build",
+    "postbuild": "node -e \"require('node:fs').rmSync('dist/client/data',{recursive:true,force:true})\"",
     "preview": "astro preview",
     "astro": "astro",
     "update-posts": "node scripts/update-posts.js"

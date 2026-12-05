@@ -30,15 +30,18 @@ export const POST: APIRoute = async ({ request }) => {
       apiKey: process.env.VISIBLY_API_KEY ?? '',
       baseUrl: process.env.VISIBLY_BASE_URL,
       onArticle: async (article) => {
+        // Approving in Visibly is the approval, so articles go live directly.
+        // VISIBLY_PUBLISH_DIRECTLY=false stores them as drafts instead.
+        const draft = process.env.VISIBLY_PUBLISH_DIRECTLY?.trim().toLowerCase() === 'false';
         const stored = await storeArticle(article, {
           siteUrl: process.env.SITE_URL ?? 'http://localhost:4321',
-          // Articles land as drafts unless you opt into publishing directly.
-          draft: process.env.VISIBLY_PUBLISH_DIRECTLY !== 'true',
+          draft,
           author: process.env.VISIBLY_AUTHOR ?? 'admin',
         });
-        // The returned URL goes back to Visibly; only then can Visibly target
-        // this post for later updates.
-        return stored?.url ?? null;
+        // The returned URL goes back to Visibly, which then marks the article
+        // published and targets this post for later updates. A draft has no
+        // public page (its URL answers 404), so nothing is confirmed for it.
+        return draft ? null : (stored?.url ?? null);
       },
     },
   );

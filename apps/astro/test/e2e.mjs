@@ -52,8 +52,11 @@ async function warteAuf(url, versuche = 80) {
 /**
  * Ein kompletter Durchlauf. `files`: nur das lokale MDX. `github`: zusaetzlich
  * ein Commit ueber die (gefaelschte) GitHub-API, mit genau demselben Inhalt.
+ * `veroeffentlichen`: Wert für VISIBLY_PUBLISH_DIRECTLY; `undefined` lässt die
+ * Variable weg, dann gilt der Default (direkt veröffentlichen).
  */
-async function lauf(modus, PORT) {
+async function lauf(modus, PORT, veroeffentlichen) {
+const entwurf = veroeffentlichen === 'false';
 const SITE = `http://127.0.0.1:${PORT}`;
 const FAKE_PORT = PORT - 1;
 const bestaetigt = [];
@@ -96,26 +99,28 @@ try {
   });
   await new Promise((r) => fake.listen(FAKE_PORT, '127.0.0.1', r));
 
+  const env = {
+    ...process.env,
+    HOST: '127.0.0.1',
+    PORT: String(PORT),
+    SITE_URL: SITE,
+    POSTS_DIR: postsDir,
+    VISIBLY_WEBHOOK_SECRET: SECRET,
+    VISIBLY_API_KEY: 'lc_test',
+    VISIBLY_BASE_URL: `http://127.0.0.1:${FAKE_PORT}`,
+    ...(modus === 'github'
+      ? {
+          ARTICLE_STORE: 'github',
+          GITHUB_TOKEN: 'github_pat_e2e',
+          GITHUB_REPOSITORY: REPO,
+          GITHUB_API_URL: `http://127.0.0.1:${FAKE_PORT}`,
+        }
+      : { ARTICLE_STORE: '' }),
+  };
+  if (veroeffentlichen === undefined) delete env.VISIBLY_PUBLISH_DIRECTLY;
+  else env.VISIBLY_PUBLISH_DIRECTLY = veroeffentlichen;
   server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
-    env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(PORT),
-      SITE_URL: SITE,
-      POSTS_DIR: postsDir,
-      VISIBLY_WEBHOOK_SECRET: SECRET,
-      VISIBLY_API_KEY: 'lc_test',
-      VISIBLY_BASE_URL: `http://127.0.0.1:${FAKE_PORT}`,
-      VISIBLY_PUBLISH_DIRECTLY: 'true',
-      ...(modus === 'github'
-        ? {
-            ARTICLE_STORE: 'github',
-            GITHUB_TOKEN: 'github_pat_e2e',
-            GITHUB_REPOSITORY: REPO,
-            GITHUB_API_URL: `http://127.0.0.1:${FAKE_PORT}`,
-          }
-        : { ARTICLE_STORE: '' }),
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stderr.on('data', (d) => process.stderr.write(`[astro] ${d}`));
@@ -159,10 +164,43 @@ try {
   }
   // Der Cluster-Praefix wird zur Kategorie: /guides/ -> guides
   assert.match(mdx, /^category: "guides"$/m, 'Cluster-Praefix wurde nicht zur Kategorie');
-  assert.match(mdx, /^draft: false$/m, 'VISIBLY_PUBLISH_DIRECTLY wurde nicht beachtet');
+  assert.match(
+    mdx,
+    entwurf ? /^draft: true$/m : /^draft: false$/m,
+    `VISIBLY_PUBLISH_DIRECTLY=${veroeffentlichen ?? '(nicht gesetzt)'} wurde nicht beachtet`,
+  );
   assert.match(mdx, /^visiblyArticleId: 77$/m);
   assert.match(mdx, /^tags: \["trademark research","filing"\]$/m, 'Keywords wurden nicht zu Tags');
 
+  // --- Keine Rohdaten öffentlich --------------------------------------------
+  // Astro kopiert public/ nach dist/client, und der Node-Adapter liefert
+  // statische Dateien vor App und Middleware aus. Ohne den postbuild-Schritt
+  // wären Einstellungen und jeder beim Build vorhandene Beitrag, auch ein
+  // Entwurf, als Roh-JSON und Roh-MDX abrufbar.
+  for (const roh of [
+    '/data/settings/site-config.json',
+    '/data/authors/authors.json',
+    `/data/posts/${ARTIKEL.slug}.mdx`,
+  ]) {
+    const antwort = await fetch(`${SITE}${roh}`);
+    await antwort.body?.cancel();
+    assert.equal(antwort.status, 404, `GET ${roh} ergab ${antwort.status}: Rohdaten öffentlich, fehlt postbuild?`);
+  }
+
+  if (entwurf) {
+  // --- Ein Entwurf bleibt unsichtbar, und Visibly bekommt keine URL ---------
+  // Die Bestätigung ginge direkt nach dem Schreiben raus; kurz warten, damit
+  // eine falsche sicher angekommen wäre.
+  await new Promise((r) => setTimeout(r, 1000));
+  const seite = await fetch(`${SITE}/blog/${ARTIKEL.slug}`);
+  await seite.body?.cancel();
+  assert.equal(seite.status, 404, `Entwurf ist unter /blog/${ARTIKEL.slug} öffentlich (${seite.status})`);
+  for (const [name, adresse] of [['RSS', '/rss.xml'], ['Sitemap', '/sitemap.xml'], ['Suche', '/api/search-index.json']]) {
+    const text = await (await fetch(`${SITE}${adresse}`)).text();
+    assert.doesNotMatch(text, /trademark-research-first-step|Trademark research/, `Entwurf steht in ${name}`);
+  }
+  assert.equal(bestaetigt.length, 0, `Entwurf wurde an Visibly bestätigt: ${JSON.stringify(bestaetigt)}`);
+  } else {
   // --- Und die Vorlage muss ihn ausliefern ---------------------------------
   let seite = '';
   for (let i = 0; i < 40; i++) {
@@ -187,6 +225,7 @@ try {
 
   assert.equal(bestaetigt.length, 1, 'Veröffentlichung wurde nicht zurückgemeldet');
   assert.equal(bestaetigt[0].published_url, `${SITE}/blog/trademark-research-first-step`);
+  }
 
   if (modus === 'github') {
     assert.equal(commits.length, 1, 'Kein Commit bei ARTICLE_STORE=github');
@@ -199,7 +238,9 @@ try {
   }
 
   console.log(
-    `E2E ${modus} bestanden: 202 nach %dms, MDX im Vorlagen-Format, Beitrag in Seite, RSS, Sitemap und Suche, URL zurueckgemeldet`,
+    entwurf
+      ? `E2E ${modus} Entwurf bestanden: 202 nach %dms, MDX mit draft: true, /blog, RSS, Sitemap und Suche ohne Beitrag, keine Bestaetigung an Visibly, /data/... 404`
+      : `E2E ${modus} (VISIBLY_PUBLISH_DIRECTLY=${veroeffentlichen ?? 'nicht gesetzt'}) bestanden: 202 nach %dms, MDX im Vorlagen-Format, Beitrag in Seite, RSS, Sitemap und Suche, URL zurueckgemeldet, /data/... 404`,
     dauer,
   );
 } finally {
@@ -309,6 +350,9 @@ async function ohneDaten(PORT) {
   }
 }
 
+// Ohne VISIBLY_PUBLISH_DIRECTLY: Default ist direkt veröffentlichen.
 await lauf('files', 4399);
-await lauf('github', 4397);
+await lauf('github', 4397, 'true');
+// Nur VISIBLY_PUBLISH_DIRECTLY=false legt Entwürfe an.
+await lauf('files', 4393, 'false');
 await ohneDaten(4395);

@@ -37,7 +37,9 @@ if (!isValidLanguage(lang)) {
 // Get the specific post in the requested language
 const post = await getBlogPost(slug, lang);
 
-if (!post) {
+// ANYCMS PATCH: drafts answer 404. getBlogPost also returns drafts (the admin
+// editor needs them), and rendered on demand every slug reaches this page.
+if (!post || post.data.draft) {
   return new Response(null, {
     status: 404,
     statusText: 'Post not found'
