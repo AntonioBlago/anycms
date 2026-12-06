@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Astro SEO Blog Template is built on **Astro 5** with a focus on performance, SEO, and developer experience. It uses a **static-first approach** with optional server-side rendering for dynamic features.
+The Astro starter for anyCMS is built on **Astro 5** with a focus on performance, SEO, and developer experience. It runs as a Node server (`@astrojs/node`, standalone), so articles the connector delivers at runtime appear without a rebuild.
 
 ## Core Technologies
 
@@ -44,7 +44,7 @@ The Astro SEO Blog Template is built on **Astro 5** with a focus on performance,
 ## Project Structure
 
 ```
-astro-seo-blog-template/
+apps/astro/
 │
 ├── public/                      # Static assets (served as-is)
 │   ├── data/
