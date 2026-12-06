@@ -93,7 +93,7 @@ jobs:
       matrix:
         include:
           - app: astro
-            pruefungen: "/=200"
+            pruefungen: "/=200 /robots.txt=200"
           - app: nextjs
             pruefungen: "/=200 /api/visibly/webhook=405"
           - app: flask
@@ -135,3 +135,8 @@ jobs:
       - name: Keine Inhalte der Template-Marke in den Beispieldaten
         run: |
           ! git grep -niE 'apatero' -- 'apps/*/public/data/**' 'apps/*/src/data/**'
+      # Die Attribution der Astro-Vorlage steht nur in NOTICE, UPSTREAM.md und
+      # CHANGELOG.md; Seiten, Konfiguration und README nennen die eigene Seite.
+      - name: Keine Upstream-Marke im Astro-Starter
+        run: |
+          ! git grep -niE 'apatero|astroseoblog|kevingabeci' -- apps/astro ':!apps/astro/NOTICE' ':!apps/astro/UPSTREAM.md' ':!apps/astro/CHANGELOG.md'

@@ -204,12 +204,6 @@ export const GET: APIRoute = async () => {
     });
   }).join('')}
 
-  <!-- Author page -->
-  <url>
-    <loc>${SITE_CONFIG.url}/author/kevin</loc>
-    <changefreq>monthly</changefreq>
-    <priority>0.7</priority>
-  </url>
 </urlset>`;
 
   return new Response(sitemap, {

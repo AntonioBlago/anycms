@@ -80,11 +80,10 @@ const totalCategories = categories.length;
 
 const languagePrefix = getLanguagePrefix(lang);
 
-// Translations for UI elements
+// Translations for UI elements. ANYCMS PATCH: title and description come
+// from SITE_CONFIG; the upstream strings named its own brand.
 const translations = {
   es: {
-    siteTitle: "Blog de Apatero",
-    siteDescription: "Tutoriales expertos sobre modelos de IA de código abierto, flujos de trabajo de ComfyUI, LLMs, generación de imagen/video/audio y programación. Aprenda técnicas de vanguardia para aplicaciones creativas de IA.",
     categories: "Categorías",
     popularTags: "Etiquetas Populares",
     stats: "Estadísticas",
@@ -95,8 +94,6 @@ const translations = {
     featured: "DESTACADO"
   },
   fr: {
-    siteTitle: "Blog Apatero",
-    siteDescription: "Tutoriels d'experts sur les modèles d'IA open source, les workflows ComfyUI, les LLMs, la génération d'image/vidéo/audio et la programmation. Apprenez des techniques de pointe pour les applications créatives d'IA.",
     categories: "Catégories",
     popularTags: "Tags Populaires",
     stats: "Statistiques",
@@ -107,8 +104,6 @@ const translations = {
     featured: "EN VEDETTE"
   },
   de: {
-    siteTitle: "Apatero Blog",
-    siteDescription: "Expertentutorials zu Open-Source-KI-Modellen, ComfyUI-Workflows, LLMs, Bild-/Video-/Audiogenerierung und Programmierung. Lernen Sie modernste Techniken für kreative KI-Anwendungen.",
     categories: "Kategorien",
     popularTags: "Beliebte Tags",
     stats: "Statistiken",
@@ -119,8 +114,6 @@ const translations = {
     featured: "EMPFOHLEN"
   },
   ja: {
-    siteTitle: "Apatero ブログ",
-    siteDescription: "オープンソースAIモデル、ComfyUIワークフロー、LLM、画像/動画/音声生成、プログラミングに関する専門家向けチュートリアル。クリエイティブなAIアプリケーションのための最先端技術を学びます。",
     categories: "カテゴリ",
     popularTags: "人気タグ",
     stats: "統計",
@@ -131,8 +124,6 @@ const translations = {
     featured: "注目"
   },
   ko: {
-    siteTitle: "Apatero 블로그",
-    siteDescription: "오픈 소스 AI 모델, ComfyUI 워크플로우, LLM, 이미지/비디오/오디오 생성 및 프로그래밍에 대한 전문가 튜토리얼. 창의적인 AI 애플리케이션을 위한 최첨단 기술을 배우세요.",
     categories: "카테고리",
     popularTags: "인기 태그",
     stats: "통계",
@@ -143,8 +134,6 @@ const translations = {
     featured: "추천"
   },
   zh: {
-    siteTitle: "Apatero 博客",
-    siteDescription: "关于开源AI模型、ComfyUI工作流程、LLM、图像/视频/音频生成和编程的专家教程。学习创意AI应用的尖端技术。",
     categories: "分类",
     popularTags: "热门标签",
     stats: "统计",
@@ -155,8 +144,6 @@ const translations = {
     featured: "精选"
   },
   pt: {
-    siteTitle: "Blog Apatero",
-    siteDescription: "Tutoriais especializados sobre modelos de IA open source, fluxos de trabalho ComfyUI, LLMs, geração de imagem/vídeo/áudio e programação. Aprenda técnicas de ponta para aplicações criativas de IA.",
     categories: "Categorias",
     popularTags: "Tags Populares",
     stats: "Estatísticas",
@@ -167,8 +154,6 @@ const translations = {
     featured: "DESTAQUE"
   },
   he: {
-    siteTitle: "בלוג Apatero",
-    siteDescription: "מדריכים מקצועיים על מודלים של AI קוד פתוח, זרימות עבודה ComfyUI, LLMs, יצירת תמונה/וידאו/אודיו ותכנות. למד טכניקות מתקדמות ליישומי AI יצירתיים.",
     categories: "קטגוריות",
     popularTags: "תגיות פופולריות",
     stats: "סטטיסטיקה",
@@ -179,8 +164,6 @@ const translations = {
     featured: "מומלץ"
   },
   hi: {
-    siteTitle: "Apatero ब्लॉग",
-    siteDescription: "ओपन सोर्स AI मॉडल, ComfyUI वर्कफ़्लो, LLMs, छवि/वीडियो/ऑडियो जनरेशन और प्रोग्रामिंग पर विशेषज्ञ ट्यूटोरियल। रचनात्मक AI अनुप्रयोगों के लिए अत्याधुनिक तकनीकें सीखें।",
     categories: "श्रेणियाँ",
     popularTags: "लोकप्रिय टैग",
     stats: "आंकड़े",
@@ -191,8 +174,6 @@ const translations = {
     featured: "विशेष"
   },
   id: {
-    siteTitle: "Blog Apatero",
-    siteDescription: "Tutorial ahli tentang model AI open source, alur kerja ComfyUI, LLMs, pembuatan gambar/video/audio, dan pemrograman. Pelajari teknik terdepan untuk aplikasi AI kreatif.",
     categories: "Kategori",
     popularTags: "Tag Populer",
     stats: "Statistik",
@@ -203,8 +184,6 @@ const translations = {
     featured: "UNGGULAN"
   },
   vi: {
-    siteTitle: "Blog Apatero",
-    siteDescription: "Hướng dẫn chuyên gia về mô hình AI mã nguồn mở, quy trình ComfyUI, LLMs, tạo hình ảnh/video/âm thanh và lập trình. Học các kỹ thuật tiên tiến cho ứng dụng AI sáng tạo.",
     categories: "Danh Mục",
     popularTags: "Thẻ Phổ Biến",
     stats: "Thống Kê",
@@ -215,8 +194,6 @@ const translations = {
     featured: "NỔI BẬT"
   },
   en: {
-    siteTitle: "Apatero Blog",
-    siteDescription: "Expert tutorials on open source AI models, ComfyUI workflows, LLMs, image/video/audio generation, and programming. Learn cutting-edge techniques for creative AI applications.",
     categories: "Categories",
     popularTags: "Popular Tags",
     stats: "Stats",
@@ -232,9 +209,9 @@ const t = translations[lang] || translations.en;
 ---
 
 <BaseLayout
-  title={t.siteTitle}
-  description={t.siteDescription}
-  siteName={t.siteTitle}
+  title={SITE_CONFIG.title}
+  description={SITE_CONFIG.description}
+  siteName={SITE_CONFIG.title}
   currentLanguage={lang}
   pageType="blog-index"
 >
@@ -244,10 +221,10 @@ const t = translations[lang] || translations.en;
       <div class="container">
         <div class="max-w-4xl">
           <h1 class="text-5xl md:text-6xl font-display font-bold mb-3">
-            {t.siteTitle}
+            {SITE_CONFIG.title}
           </h1>
           <p class="text-lg text-text-muted">
-            {t.siteDescription}
+            {SITE_CONFIG.description}
           </p>
         </div>
       </div>

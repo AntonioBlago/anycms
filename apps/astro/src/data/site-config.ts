@@ -7,8 +7,9 @@
  *      JSON crashes every page at render time.
  *   2. public/data/settings/site-config.json, deep-merged over the defaults.
  *      The admin settings page writes this file.
- *   3. SITE_URL, SITE_NAME and SITE_DESCRIPTION from the environment, so the
- *      canonical URL, sitemap and feed use the host's real domain.
+ *   3. SITE_URL, SITE_NAME, SITE_DESCRIPTION and PUBLIC_GA_MEASUREMENT_ID from
+ *      the environment, so the canonical URL, sitemap, feed and robots.txt use
+ *      the host's real domain.
  *
  * The admin settings page used to overwrite this file on every save. It no
  * longer does; edit it only to change the defaults.
@@ -97,6 +98,7 @@ const config = merge(DEFAULTS, readJson());
 if (process.env.SITE_URL) config.url = process.env.SITE_URL.replace(/\/+$/, '');
 if (process.env.SITE_NAME) config.title = process.env.SITE_NAME;
 if (process.env.SITE_DESCRIPTION) config.description = process.env.SITE_DESCRIPTION;
+if (process.env.PUBLIC_GA_MEASUREMENT_ID) config.gaId = process.env.PUBLIC_GA_MEASUREMENT_ID;
 
 export const SITE_CONFIG = config;
 export const GA_MEASUREMENT_ID = config.gaId || '';

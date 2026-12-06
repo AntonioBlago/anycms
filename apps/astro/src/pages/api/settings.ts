@@ -37,26 +37,28 @@ export const POST: APIRoute = async ({ request, cookies }) => {
         youtube: settings.socialYoutube || currentConfig.social?.youtube || '',
         discord: settings.socialDiscord || currentConfig.social?.discord || ''
       },
+      // ANYCMS PATCH: neutral defaults; the upstream ones advertised its own
+      // waitlist with invented numbers.
       blogCTA: {
         enabled: settings.ctaEnabled || false,
-        title: settings.ctaTitle || 'Join Our Waitlist - Be One of the First Apatero Creators',
-        description: settings.ctaDescription || "Get exclusive early access to Apatero's revolutionary AI creation platform. Join the select group of pioneering creators shaping the future of AI-powered content.",
-        buttonText: settings.ctaButtonText || 'Join Waitlist',
+        title: settings.ctaTitle || 'Subscribe for new articles',
+        description: settings.ctaDescription || 'Get new articles by email as soon as they are published.',
+        buttonText: settings.ctaButtonText || 'Subscribe',
         buttonUrl: settings.ctaButtonUrl || '/',
-        secondaryText: settings.ctaSecondaryText || 'Limited Early Access',
+        secondaryText: settings.ctaSecondaryText || '',
         showStats: settings.ctaShowStats || false,
         stats: [
           {
-            number: settings.ctaStat1Number || '1,000+',
-            label: settings.ctaStat1Label || 'Waitlist Members'
+            number: settings.ctaStat1Number || '',
+            label: settings.ctaStat1Label || ''
           },
           {
-            number: settings.ctaStat2Number || 'First 500',
-            label: settings.ctaStat2Label || 'Get Priority'
+            number: settings.ctaStat2Number || '',
+            label: settings.ctaStat2Label || ''
           },
           {
-            number: settings.ctaStat3Number || 'Early 2025',
-            label: settings.ctaStat3Label || 'Launch Date'
+            number: settings.ctaStat3Number || '',
+            label: settings.ctaStat3Label || ''
           }
         ]
       }
