@@ -21,6 +21,8 @@ jobs:
       - name: Connector bauen und testen
         working-directory: packages/ai-automation-connector
         run: npm ci && npm run build && npm test
+      - name: Keine neue Sicherheitslücke (high)
+        run: node .github/scripts/audit-gate.mjs packages/ai-automation-connector high
 
   app:
     name: ${{ matrix.app }}
@@ -39,10 +41,11 @@ jobs:
       - name: Installieren
         working-directory: apps/${{ matrix.app }}
         run: npm ci
-      - name: Keine kritische Sicherheitslücke
-        if: matrix.app == 'nextjs'
-        working-directory: apps/${{ matrix.app }}
-        run: npm audit --omit=dev --audit-level=critical
+      # Gilt für beide Apps. Bekannte Befunde ohne Fix in der Major-Linie stehen
+      # mit Begründung in .github/audit-allowlist.json, jeder neue Befund ab
+      # high macht den Lauf rot.
+      - name: Keine neue Sicherheitslücke (high)
+        run: node .github/scripts/audit-gate.mjs apps/${{ matrix.app }} high
       - name: App bauen
         working-directory: apps/${{ matrix.app }}
         run: npm run build
