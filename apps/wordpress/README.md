@@ -101,5 +101,6 @@ PHP configuration must allow `proc_open`. The CI (`wordpress` job in
 `.github/workflows/ci.yml`) runs all of this on every pull request against the
 latest WordPress, PHP 8.3 and MySQL 8.0.
 
-Validated with WordPress 7.1, PHP 8.3.33 and MySQL 8.0: 8 signature checks and
-31 integration tests pass. This does not test the configuration of a live site.
+Validated in CI with WordPress 7.1.5, PHP 8.3.37 and MySQL 8.0: 8 signature
+checks and 34 integration tests pass. This does not test the configuration of a
+live site.
