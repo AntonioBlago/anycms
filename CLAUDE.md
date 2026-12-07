@@ -1,5 +1,8 @@
 # CLAUDE.md, anyCMS
 
+Kundin anbinden: [docs/AGENT_CONNECTOR_SETUP.md](docs/AGENT_CONNECTOR_SETUP.md). Protokoll: [docs/CONTRACT.md](docs/CONTRACT.md).
+Tests: [README, Abschnitt Tested](README.md#tested) bzw. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+
 ## Connector-Sync (Pflicht, seit 09.11.2026)
 
 Diese Repos bilden zusammen eine Schnittstelle und werden immer gemeinsam nachgezogen:

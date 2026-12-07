@@ -10,13 +10,19 @@ of work in any language.
 | `webhook.test` | "Test connection" was clicked in Visibly | Answer `200`; nothing to fetch |
 | `article.approved` | An article was approved | Create the post |
 | `article.updated` | An already published article changed | Overwrite the existing post |
-| `article.published` | A publication was confirmed | Usually nothing |
+| `article.published` | A publication was confirmed | Acknowledge only (`200` or `202`), do not fetch: the article is already on your site |
 | `article.failed` | Generation failed | Log it |
 
 `webhook.test` is the first event any integrator ever receives, and it carries
 **no `article_id`**. Handle it before any code path that needs one, and answer
 it deliberately: a generic "unknown event" reply reads as *accepted but nothing
 happened*, which is indistinguishable from a broken connector.
+
+`article.published` arrives after every successful `confirm`, your own
+included. Fetching and writing the article again on it only repeats work you
+just did (with Git storage, one more commit and one more build). Subscribe a
+connection to `article.approved` and `article.updated`; if `article.published`
+arrives anyway, acknowledge it and stop.
 
 The payload:
 
@@ -99,34 +105,42 @@ Sending again would trigger the same work a second time.
 did not. A `5xx` invites a retry that reproduces the same error. Log it and
 return `202`.
 
-### Serverless: where "answer first, work later" needs help
+## The 202 rule
 
-The pattern above assumes a process that outlives the response. In serverless
-runtimes such as Vercel Functions, Netlify Functions and Cloudflare Workers, the
-execution context may be reclaimed after the response. An un-awaited promise or
-a daemon thread does not guarantee that work will finish. The sender may see
-`202` while the article is never stored and **nothing is logged**.
+This is the one place where this repository states when work may continue
+after the `202`. README, runbook and code comments link here instead of
+repeating it.
 
-Choose the execution model based on the work and the platform's limits:
+1. **Persistent process** (Railway, a VM, a container that keeps running):
+   answer `202`, then fetch, store and confirm in the same process. Allowed
+   only with a lock per article ID, so a repeated delivery while the first one
+   still runs is answered `202 already_processing` and not processed twice.
+   The lock lives in memory: run one instance, or share the lock between
+   instances. The Node connector (`handleWebhook`), the Python SDK
+   (`background=True`) and the Astro and Flask starters work this way.
+2. **Serverless** (Vercel, Netlify, Cloudflare Workers): the same, but only
+   when the work is registered with the platform's continuation primitive:
+   `after` from `next/server`, `waitUntil` from `@vercel/functions`, or
+   `ctx.waitUntil` on Cloudflare. Without it the platform may freeze the
+   function after the response, and the article never arrives, **without a
+   single log line**. The primitive only stretches the function's own limits
+   (Vercel: `maxDuration`; Cloudflare: 30 seconds after the response); it is
+   not a queue. The Next.js starter passes `after`.
+3. **A durable queue only for long work**: translations, image generation,
+   anything that may outlast those limits or must survive a restart. Enqueue
+   durably first, answer `202` only after the enqueue succeeded, process in a
+   separate worker with retries and idempotency. WordPress, which has no
+   persistent process, schedules a WP-Cron event this way. A file, database
+   or Git write does not need a queue.
 
-- **Use the platform's continuation primitive for bounded work.** `waitUntil`
-  (Vercel via `@vercel/functions`, Cloudflare via `ExecutionContext`) can keep
-  work running after the response, but only within the function's execution
-  limits. For example, Cloudflare Workers allow up to 30 seconds after the
-  invocation ends; Vercel work is bounded by the function's `maxDuration`. This
-  is suitable for short deferred tasks, not a durable queue.
-- **Use a durable queue for work that may exceed those limits or must complete.**
-  Enqueue the job durably before acknowledging it, then process it in a separate
-  worker with retries and idempotency. This is the right fit for slow
-  translations, image generation or other long-running LLM work.
-- **Do the work inside the request** when fetching, storing and confirming take
-  only a few seconds - the normal case for a file or database write. Finish the
-  work before answering and return `200` with an `id`. Give the whole chain one
-  shared deadline (`AbortSignal.timeout`) so a slow upstream cannot push you past
-  the 10 second mark.
+Instead of any of the three you may finish the work inside the request and
+answer `200` with an `id`, when fetching, storing and confirming fit easily
+into the 10 seconds. Give the whole chain one shared deadline
+(`AbortSignal.timeout`) so a slow upstream cannot push you past it.
 
-What does *not* work is returning immediately after starting an un-awaited task
-without registering it with a continuation primitive or durably enqueueing it.
+Not allowed: answering `202` and leaving an un-awaited promise or thread on
+serverless without a continuation primitive, and running several instances
+with a lock that each of them keeps to itself.
 
 One more platform detail, same family of problem: **read the raw body
 yourself.** Several runtimes parse the request body for you, and a body that has
@@ -239,14 +253,17 @@ Everything a connector must do, in pseudocode:
 POST /webhook:
     if not verify_signature(raw_body, secret, header):   return 401
     payload = parse_json(raw_body)                       or return 400
-    if payload.event not in KNOWN:                       return 200 {ignored}
-    if already_processing(payload.article_id):           return 202 {already_processing}
+    if payload.event == "webhook.test":                  return 200 {status: ok}
+    if payload.event not in (article.approved, article.updated):
+                                                         return 200 {ignored}
+    if not claim(payload.article_id):                    return 202 {already_processing}
 
-    schedule_background(payload.article_id)
+    schedule_background(payload.article_id)              <- how: "The 202 rule"
     return 202 {accepted}                                <- before any work
 
 background(article_id):
     article = GET /api/v1/articles/{article_id}          or log and stop
     url = write_into_cms(article)                        or log and stop
     POST /api/v1/articles/{article_id}/confirm {url}
+    release(article_id)                                  <- also when a step failed
 ```

@@ -4,8 +4,8 @@ The connector here is not custom code but the ``ai-content-autopilot`` package
 (1.1.0 and up). It verifies the HMAC signature, acknowledges with HTTP 202, and
 fetches the article in the background over the pull API. That order is the
 point: Visibly waits 10 seconds for the response and does NOT retry when it
-times out. Answering only after the article is written means being delivered to
-repeatedly and doing the same work several times.
+times out. Where work may run after the 202 is defined once, in
+docs/CONTRACT.md, "The 202 rule".
 
 Articles live wherever ``store.py`` puts them: Markdown files under
 ``CONTENT_DIR`` by default, or Postgres when ``DATABASE_URL`` is set. With
