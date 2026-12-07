@@ -78,6 +78,22 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Security (npm audit, production dependencies): CI audits the Astro starter
+  now too. Before, the audit step ran only for Next.js (`if: matrix.app ==
+  'nextjs'`), so the Astro lockfile was never checked in CI. One script,
+  `.github/scripts/audit-gate.mjs`, checks Astro, Next.js and the connector at
+  level `high`; known findings that need a major upgrade are listed with a
+  reason in `.github/audit-allowlist.json`, every new finding turns the run red.
+- Astro: `npm audit fix` inside the major line (lockfile only): vite 6.4.3 to
+  6.4.6, undici 8.10.2 to 8.14.1, devalue 5.9.2 to 5.9.4, zod 4.6.5 to 4.6.7,
+  source-map-js 1.2.1 to 1.3.0, fast-uri 3.1.7 to 3.1.9, fast-xml-parser 5.11.1
+  to 5.12.1, smol-toml 1.8.0 to 1.9.1. `sharp` 0.34.5 to 0.35.6 (range
+  `^0.35.6`, with an `overrides` entry so Astro's own copy follows). Still open
+  and only fixable with a major upgrade (astro 5 to 7, `@astrojs/node` 9 to 11,
+  zod 3 inside astro): see the pull request for the advisories and the effort.
+- Next.js: `overrides` pins `postcss` to `^8.5.34` (next 15.5.29 bundles 8.4.31,
+  which has four high advisories); no finding left at level `high`.
+
 - Astro: fonts are served from the starter itself (`public/fonts`, Bebas Neue and
   Inter as woff2 in the subsets latin and latin-ext, SIL Open Font License in
   `public/fonts/OFL.txt`). Before, every page load sent the visitor's IP
