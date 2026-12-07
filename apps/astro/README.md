@@ -356,6 +356,9 @@ Set `gaId` in `public/data/settings/site-config.json` or the environment variabl
 ### Can I customize the design?
 Absolutely! The template uses Tailwind CSS. Customize colors, fonts, and styles in `tailwind.config.mjs` and component files.
 
+### Where do the fonts come from?
+They live in the starter: `public/fonts/` holds Bebas Neue and Inter as woff2 (latin and latin-ext), declared in `src/assets/styles/fonts.css`. No request goes to Google Fonts or another CDN, so no visitor IP address is passed on before consent. Licence: SIL Open Font License 1.1 (`public/fonts/OFL.txt`). To change a font, replace the files and the `@font-face` blocks, and keep any new font on your own domain.
+
 ### Is this SEO-friendly?
 Yes! Built-in SEO features include:
 - Meta tags (title, description, keywords)

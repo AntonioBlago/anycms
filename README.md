@@ -425,6 +425,11 @@ Names and storage durations for your privacy policy:
 | `_ga_<ID>` | cookie | only after consent, by Google Analytics | keeps the session state; `<ID>` is the measurement id without `G-` | 2 years (as above) |
 | `admin-session` | cookie | only on admin login | keeps the admin logged in, technically necessary | 24 hours |
 
+Fonts (Bebas Neue and Inter) are served from the starter itself
+(`apps/astro/public/fonts`), so opening a page sends no request to Google
+Fonts or any other font CDN and needs no consent. Licence: SIL Open Font
+License 1.1, text in `apps/astro/public/fonts/OFL.txt`.
+
 Category, tag and author URLs use one spelling: lowercase, umlauts
 transliterated (`Rückbildung Tipps` becomes `/blog/category/rueckbildung-tipps`),
 no trailing slash. Earlier spellings (with spaces, with umlauts, or with the
