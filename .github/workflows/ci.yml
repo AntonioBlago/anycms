@@ -135,6 +135,18 @@ jobs:
           wp core install --path="$RUNNER_TEMP/wp" --url=http://localhost --title=CI --admin_user=ci --admin_password=ci --admin_email=ci@example.org --skip-email
       - name: Integrationstests
         run: wp eval-file apps/wordpress/test_wordpress.php --path="$RUNNER_TEMP/wp"
+      # Dasselbe Skript wie release.yml. wp plugin install nimmt denselben Weg
+      # wie "Plugin hochladen"; ein ZIP ohne Ordner muss die Prüfung scheitern lassen.
+      - name: Upload-ZIP, Negativfall ZIP ohne Ordner
+        run: |
+          sh apps/wordpress/build-zip.sh "$RUNNER_TEMP/ai-automation-connector.zip"
+          unzip -l "$RUNNER_TEMP/ai-automation-connector.zip"
+          wp plugin install "$RUNNER_TEMP/ai-automation-connector.zip" --path="$RUNNER_TEMP/wp"
+          wp plugin get ai-automation-connector --fields=name,version,status --path="$RUNNER_TEMP/wp"
+          zip -j "$RUNNER_TEMP/ohne-ordner.zip" apps/wordpress/ai-automation-connector.php
+          if sh apps/wordpress/build-zip.sh --check "$RUNNER_TEMP/ohne-ordner.zip"; then
+            echo "ZIP ohne Ordner wurde angenommen"; exit 1
+          fi
 
   # Genau das, was Railway baut: Image aus der Repo-Wurzel, dann der Container
   # mit Standardwerten. Fängt fehlende Pfade im Dockerfile und tote Container.

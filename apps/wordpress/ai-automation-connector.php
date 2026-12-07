@@ -2,6 +2,7 @@
 /**
  * Plugin Name:       AI Automation Connector
  * Plugin URI:        https://github.com/AntonioBlago/anycms
+ * Update URI:        https://github.com/AntonioBlago/anycms
  * Description:       Receives AI-generated articles from Visibly and publishes them as WordPress posts. Verifies the HMAC signature, acknowledges immediately, and fetches the article in the background.
  * Version:           1.1.1
  * Requires at least: 6.0

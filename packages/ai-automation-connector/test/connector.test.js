@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { freigeben, handleWebhook, verifyWebhookSignature } from '../dist/index.js';
+import { freigeben, handleWebhook, verifyWebhookSignature, VisiblyClient } from '../dist/index.js';
 import { FileStore } from '../dist/store-files.js';
 import { getStore, istSichererSlug, resetStore } from '../dist/store.js';
 
@@ -143,6 +143,25 @@ test('article.approved und article.updated werden weiterhin abgeholt', async () 
     freigeben(15);
     freigeben(16);
   }
+});
+
+// Visibly sieht im Log, welche Connector-Version abholt. Die Version kommt aus
+// package.json (prebuild schreibt src/version.ts), nicht aus einer Konstante.
+test('User-Agent nennt die Version aus package.json', async () => {
+  const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const echtesFetch = globalThis.fetch;
+  const agenten = [];
+  globalThis.fetch = async (_url, init) => {
+    agenten.push(init.headers['User-Agent']);
+    return new Response(JSON.stringify({ article: { id: 1 } }), { status: 200 });
+  };
+  try {
+    await new VisiblyClient({ apiKey: 'cp_test' }).fetchArticle(1);
+  } finally {
+    globalThis.fetch = echtesFetch;
+  }
+  assert.deepEqual(agenten, [`anycms-visibly-connector/${version}`]);
+  assert.match(version, /^\d+\.\d+\.\d+$/);
 });
 
 test('gültiger Webhook quittiert mit 202, bevor gearbeitet wird', async () => {
