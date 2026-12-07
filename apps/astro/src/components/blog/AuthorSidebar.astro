@@ -1,7 +1,7 @@
 ---
 import { getCategories, getTags } from '../../lib/data';
 import { getPublishedBlogPosts } from '../../lib/posts';
-import { normalizeTagName } from '../../lib/utils';
+import { normalizeTagName, slugify } from '../../lib/utils';
 
 export interface Props {
   authorInfo: any;
@@ -111,7 +111,7 @@ const globalCategoryCounts = allPosts.reduce((acc, post) => {
         const globalCount = globalCategoryCounts[category] || 0;
         return (
           <a
-            href={`/blog/category/${category.toLowerCase().replace(/\s+/g, '-')}`}
+            href={`/blog/category/${slugify(category)}`}
             class="px-3 py-1 bg-surface rounded-full text-sm hover:bg-border transition-colors"
           >
             {category} ({authorCount}/{globalCount})

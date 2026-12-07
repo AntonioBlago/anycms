@@ -1,6 +1,7 @@
 ---
-import { SITE_CONFIG, GA_MEASUREMENT_ID } from '../data/site-config';
+import { SITE_CONFIG } from '../data/site-config';
 import Footer from '../components/common/Footer.astro';
+import CookieConsent from '../components/common/CookieConsent.astro';
 import SEOHead from '../components/seo/SEOHead.astro';
 import ThemeToggle from '../components/common/ThemeToggle.astro';
 import LanguageSwitcher from '../components/common/LanguageSwitcher.astro';
@@ -71,28 +72,20 @@ const isPolicyPage = Astro.url.pathname.includes('terms-of-service') ||
 
 // Check if we're on a blog page (including translated pages like /es/blog, /fr/blog, etc.)
 const isBlogPage = Astro.url.pathname.includes('/blog') || Astro.url.pathname.startsWith('/page/');
+
+const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
 ---
 
 <!DOCTYPE html>
-<html lang={currentLanguage || SITE_CONFIG.locale.split('_')[0]} class="scroll-smooth">
+<html lang={pageLanguage} class="scroll-smooth">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="generator" content={Astro.generator} />
 
-    <!-- Google Analytics: gaId in site-config.json or PUBLIC_GA_MEASUREMENT_ID -->
-    {GA_MEASUREMENT_ID && (
-      <>
-        <script async src={`https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`}></script>
-        <script is:inline define:vars={{ GA_MEASUREMENT_ID }}>
-          window.dataLayer = window.dataLayer || [];
-          function gtag(){dataLayer.push(arguments);}
-          gtag('js', new Date());
-          gtag('config', GA_MEASUREMENT_ID);
-        </script>
-      </>
-    )}
+    <!-- ANYCMS PATCH: Google Analytics (gaId or PUBLIC_GA_MEASUREMENT_ID) loads
+         only after consent, see CookieConsent at the end of <body>. -->
 
     <!-- Google Fonts - non-render-blocking -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -228,10 +221,12 @@ const isBlogPage = Astro.url.pathname.includes('/blog') || Astro.url.pathname.st
       <main class="flex-grow">
         <slot />
       </main>
-      <Footer siteName={siteName} />
+      <Footer siteName={siteName} lang={pageLanguage} />
     </div>
     
     <!-- Search Modal (only on pages with search) -->
     {!hideSearch && <SearchModal />}
+
+    <CookieConsent lang={pageLanguage} />
   </body>
 </html>

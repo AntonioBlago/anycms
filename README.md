@@ -373,6 +373,35 @@ prefix and language as the blueprint; the finished URL is yours, and you report
 it back. So the tags are yours to render. Rules and pitfalls:
 [`docs/CONTRACT.md`](docs/CONTRACT.md).
 
+## Analytics and your privacy policy (Astro)
+
+With `PUBLIC_GA_MEASUREMENT_ID` (or `gaId` in `site-config.json`) the Astro
+starter asks first. A small prompt at the bottom of the page offers **Allow
+statistics** and **Decline**; Google Analytics (gtag.js) is only loaded after
+consent. **Cookie settings** in the footer opens the prompt again at any time,
+and declining deletes the Google Analytics cookies on your domain. Without a
+measurement id there is neither prompt nor script. The admin (`/admin`) loads
+no Google Analytics. The prompt follows the page language in German or
+English; other languages or your own wording go into
+`public/data/i18n/translations.json` as `"<lang>": { "consent": { "title",
+"text", "accept", "decline", "settings" } }`.
+
+Names and storage durations for your privacy policy:
+
+| Name | Kind | Set when | Purpose | Storage duration |
+|---|---|---|---|---|
+| `anycms-consent` | localStorage | the visitor chooses | remembers `granted` or `denied` | until the visitor clears the browser storage |
+| `_ga` | cookie | only after consent, by Google Analytics | distinguishes visitors | 2 years (Google default; Chrome caps cookies at 400 days) |
+| `_ga_<ID>` | cookie | only after consent, by Google Analytics | keeps the session state; `<ID>` is the measurement id without `G-` | 2 years (as above) |
+| `admin-session` | cookie | only on admin login | keeps the admin logged in, technically necessary | 24 hours |
+
+Category, tag and author URLs use one spelling: lowercase, umlauts
+transliterated (`Rückbildung Tipps` becomes `/blog/category/rueckbildung-tipps`),
+no trailing slash. Earlier spellings (with spaces, with umlauts, or with the
+umlauts dropped) and the variant with a trailing slash answer `301` with the
+canonical URL, which is also the one in canonical tags, the sitemap and every
+internal link.
+
 ---
 
 ## Updating

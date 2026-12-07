@@ -3,6 +3,7 @@ import AdminLayout from '../../layouts/AdminLayout.astro';
 import ImagePicker from '../../components/admin/ImagePicker.astro';
 import { getAuthors } from '../../lib/authors';
 import { getCategories } from '../../lib/data';
+import { slugify } from '../../lib/utils';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -35,10 +36,9 @@ if (Astro.request.method === 'POST') {
     const ogImage = formData.get('ogImage')?.toString() || heroImage;
     
     // Generate slug from title
-    const slug = title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
+    // ANYCMS PATCH: the same slugify as every public link (umlauts
+    // transliterated); hyphens at the edges stay trimmed as before.
+    const slug = slugify(title).replace(/^-+|-+$/g, '');
     
     // Build the frontmatter
     const frontmatter = `---

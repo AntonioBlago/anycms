@@ -2,7 +2,7 @@
 import { getCategories, getTags } from '../../lib/data';
 import { getPublishedBlogPosts } from '../../lib/posts';
 import { formatDate, calculateReadingTime } from '../../lib/utils';
-import { normalizeTagName } from '../../lib/utils';
+import { normalizeTagName, slugify } from '../../lib/utils';
 import { getTranslations } from '../../config/i18n';
 import { DEFAULT_LANGUAGE, getLanguagePrefix } from '../../config/languages';
 import fs from 'fs/promises';
@@ -174,7 +174,7 @@ if (post) {
   {authorInfo && (
     <div class="border-t pt-8">
       <h3 class="text-sm font-bold uppercase mb-4">{t.aboutTheAuthor}</h3>
-      <a href={`/author/${authorInfo.id}`} class="block group hover:bg-surface transition-colors rounded-lg p-2 -m-2">
+      <a href={`/author/${slugify(authorInfo.id)}`} class="block group hover:bg-surface transition-colors rounded-lg p-2 -m-2">
         <div class="flex items-center gap-3 mb-3">
           {authorInfo.avatar ? (
             <img

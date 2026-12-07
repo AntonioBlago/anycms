@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import fs from 'fs/promises';
 import path from 'path';
 import { isValidSession } from '../../../lib/session';
+import { slugify } from '../../../lib/utils';
 
 const CATEGORIES_FILE = path.join(process.cwd(), 'public', 'data', 'categories', 'categories.json');
 
@@ -66,7 +67,7 @@ export const POST: APIRoute = async ({ request, cookies }) => {
     }
     
     // Create slug from name
-    const slug = name.toLowerCase().replace(/\s+/g, '-').replace(/[^\w-]/g, '');
+    const slug = slugify(name);
     const id = slug;
     
     const newCategory = { id, name, slug };

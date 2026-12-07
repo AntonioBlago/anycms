@@ -1,52 +1,44 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { sortPostsByDate, formatDate } from '../../lib/utils';
+import { sortPostsByDate, formatDate, slugify, slugRedirect } from '../../lib/utils';
 import { SITE_CONFIG } from '../../data/site-config';
 import { getPublishedBlogPosts } from '../../lib/posts';
 import BlogSidebar from '../../components/blog/BlogSidebar.astro';
 import fs from 'fs/promises';
 import path from 'path';
 
-// Enable prerendering for this page
-export const prerender = true;
-
-// Static paths for all authors
-export async function getStaticPaths() {
-  const publishedPosts = await getPublishedBlogPosts();
-  const authors = [...new Set(publishedPosts.map(post => post.data.author).filter(Boolean))];
-  
-  // Also include authors from authors.json even if they don't have posts
-  try {
-    const authorsPath = path.join(process.cwd(), 'public', 'data', 'authors', 'authors.json');
-    const authorsData = JSON.parse(await fs.readFile(authorsPath, 'utf-8'));
-    const authorIds = authorsData.authors.map(a => a.id);
-    authors.push(...authorIds);
-  } catch (e) {
-    console.error('Error loading authors for static paths:', e);
-  }
-  
-  const uniqueAuthors = [...new Set(authors)];
-  return uniqueAuthors.map(author => ({
-    params: { author: author.toLowerCase() }
-  }));
-}
+// ANYCMS PATCH: server-rendered instead of prerendered, like the blog pages.
+// Authors of posts delivered at runtime get a page without a new build, the
+// canonical comes from SITE_URL at runtime, and earlier spellings can answer
+// 301 (below).
+export const prerender = false;
 
 const { author } = Astro.params;
 
 // Load author data from JSON file
-let authorInfo = null;
+let authorsList = [];
 try {
   const authorsPath = path.join(process.cwd(), 'public', 'data', 'authors', 'authors.json');
   const authorsData = JSON.parse(await fs.readFile(authorsPath, 'utf-8'));
-  authorInfo = authorsData.authors.find(a => a.id === author) || null;
+  authorsList = authorsData.authors || [];
 } catch (e) {
   console.error('Error loading author:', e);
 }
 
-// Get all posts by this author
 const publishedPosts = await getPublishedBlogPosts();
-const authorPosts = publishedPosts.filter(post => 
-  post.data.author?.toLowerCase() === author?.toLowerCase()
+
+// One spelling per author (slugify of the id or the name in the post).
+const neuerSlug = slugRedirect(
+  [...authorsList.map(a => a.id), ...publishedPosts.map(post => post.data.author)],
+  author,
+);
+if (neuerSlug) return Astro.redirect(`/author/${neuerSlug}`, 301);
+
+const authorInfo = authorsList.find(a => slugify(a.id) === author) || null;
+
+// Get all posts by this author
+const authorPosts = publishedPosts.filter(post =>
+  post.data.author && slugify(post.data.author) === author
 );
 
 const sortedPosts = sortPostsByDate(authorPosts);
@@ -57,7 +49,7 @@ if (!authorInfo && sortedPosts.length === 0) {
 }
 
 // Use real author data or fallback
-const authorDisplay = authorInfo?.name || (author ? author.charAt(0).toUpperCase() + author.slice(1).replace('-', ' ') : '');
+const authorDisplay = authorInfo?.name || sortedPosts[0]?.data.author || (author ? author.charAt(0).toUpperCase() + author.slice(1).replace('-', ' ') : '');
 const authorBio = authorInfo?.bio || `Content contributor at ${SITE_CONFIG.title}, sharing insights on technology and development.`;
 const authorEmail = authorInfo?.email || '';
 

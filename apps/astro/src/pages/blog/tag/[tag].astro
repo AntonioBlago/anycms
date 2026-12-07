@@ -4,7 +4,7 @@ import { sortPostsByDate, formatDate } from '../../../lib/utils';
 import { SITE_CONFIG } from '../../../data/site-config';
 import { getPublishedBlogPosts } from '../../../lib/posts';
 import { getTags } from '../../../lib/data';
-import { normalizeTagName } from '../../../lib/utils';
+import { normalizeTagName, slugRedirect } from '../../../lib/utils';
 import { DEFAULT_LANGUAGE } from '../../../config/languages';
 import { Image } from 'astro:assets';
 
@@ -22,6 +22,12 @@ const { tag: urlTag } = Astro.params;
 
 // Get all posts and find matching posts
 const allPosts = await getPublishedBlogPosts();
+
+// ANYCMS PATCH: one spelling per tag (slugify). Earlier links (umlauts
+// dropped, spaces) answer 301 to it.
+const neuerSlug = slugRedirect(allPosts.flatMap(post => post.data.tags || []), urlTag);
+if (neuerSlug) return Astro.redirect(`/blog/tag/${neuerSlug}`, 301);
+
 const postsWithTag = allPosts.filter(post =>
   (post.data.tags || []).some(postTag => normalizeTagName(postTag) === urlTag)
 );

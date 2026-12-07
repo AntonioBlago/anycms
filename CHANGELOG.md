@@ -76,6 +76,19 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ## starter
 
+### Unreleased
+
+- Astro: Google Analytics loads only after consent in a small prompt of its
+  own (statistics yes or no, choice in localStorage, "Cookie settings" in the
+  footer withdraws and deletes `_ga` and `_ga_<ID>`); without a measurement id
+  there is no prompt, and the admin loads no Google Analytics. Cookie names
+  and durations for the privacy policy are in the README.
+- Astro: one slug for posts, categories, tags and authors with umlauts
+  transliterated (`ä` to `ae`, `ö` to `oe`, `ü` to `ue`, `ß` to `ss`) in links,
+  routes, sitemap and JSON-LD; earlier spellings answer `301`. Author pages
+  are rendered on demand. A trailing slash answers `301` to the URL without
+  it (Astro and the Node adapter already did; now covered by the E2E test).
+
 ### 2026-12-07
 
 - Astro and Flask answer `GET` on the webhook path with `405` and
