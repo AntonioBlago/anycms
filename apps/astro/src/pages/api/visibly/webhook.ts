@@ -51,3 +51,8 @@ export const POST: APIRoute = async ({ request }) => {
     headers: { 'Content-Type': 'application/json' },
   });
 };
+
+// Every other method (GET in the browser, too) answers 405 like Next.js and
+// Flask. Without this export Astro answers 404, which reads as "not deployed".
+export const ALL: APIRoute = () =>
+  new Response(null, { status: 405, headers: { Allow: 'POST' } });

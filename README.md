@@ -372,10 +372,12 @@ it back. So the tags are yours to render. Rules and pitfalls:
 
 ## Tested
 
-Node 22 and Python 3.12, from a fresh clone. The CI
+Node 22, Python 3.10 and 3.12, PHP 8.3, from a fresh clone. The CI
 (`.github/workflows/ci.yml`) runs the same chain on every pull request and on
-`main`, all but the WordPress line. The Astro and Next.js apps import the
-connector and build it themselves (`prebuild`) when its `dist` is missing.
+`main`, the WordPress integration tests on a throwaway WordPress with MySQL
+8.0 (see [apps/wordpress/README.md](apps/wordpress/README.md#tests)). The Astro
+and Next.js apps import the connector and build it themselves (`prebuild`)
+when its `dist` is missing.
 After changing the connector source, rebuild it in its own folder; `prebuild`
 does not rebuild an existing `dist`.
 
@@ -384,7 +386,7 @@ cd packages/ai-automation-connector && npm ci && npm run build && npm test
 cd apps/astro     && npm ci && npm run build && node test/e2e.mjs
 cd apps/nextjs    && npm ci && npm run build && node test/e2e.mjs
 cd apps/flask     && pip install -r requirements.txt && python test_e2e.py && python test_store.py
-cd apps/wordpress && php test_signature.php
+cd apps/wordpress && php test_signature.php && php -d zend.assertions=1 test_media.php
 ```
 
 Against Postgres as well, with a throwaway container:

@@ -3,7 +3,7 @@
  * Plugin Name:       AI Automation Connector
  * Plugin URI:        https://github.com/AntonioBlago/anycms
  * Description:       Receives AI-generated articles from Visibly and publishes them as WordPress posts. Verifies the HMAC signature, acknowledges immediately, and fetches the article in the background.
- * Version:           1.1.0
+ * Version:           1.1.1
  * Requires at least: 6.0
  * Requires PHP:      8.0
  * Author:            Antonio Blago
@@ -43,11 +43,23 @@ function aiac_option(string $name, string $konstante, string $default = ''): str
 if (!defined('AIAC_PURE_TEST')) {
     add_action('rest_api_init', static function (): void {
         register_rest_route(AIAC_NAMESPACE, '/webhook', [
-            'methods'             => 'POST',
-            'callback'            => 'aiac_handle_webhook',
-            // Der Webhook authentifiziert sich über die HMAC-Signatur, nicht über
-            // eine WordPress-Anmeldung. Die Prüfung erfolgt im Handler.
-            'permission_callback' => '__return_true',
+            [
+                'methods'             => 'POST',
+                'callback'            => 'aiac_handle_webhook',
+                // Der Webhook authentifiziert sich über die HMAC-Signatur, nicht über
+                // eine WordPress-Anmeldung. Die Prüfung erfolgt im Handler.
+                'permission_callback' => '__return_true',
+            ],
+            [
+                // GET im Browser: 405 wie die übrigen Starter. Ohne diesen Eintrag
+                // antwortet WordPress 404 rest_no_route, was "nicht installiert"
+                // hieße. Als verweigerte Berechtigung, damit WordPress selbst
+                // `Allow: POST` setzt (rest_send_allow_header) und nicht "POST, GET".
+                'methods'             => 'GET',
+                'callback'            => '__return_null',
+                'permission_callback' => static fn(): WP_Error =>
+                    new WP_Error('method_not_allowed', 'Use POST.', ['status' => 405]),
+            ],
         ]);
     });
 }
@@ -89,6 +101,11 @@ function aiac_handle_webhook(WP_REST_Request $request): WP_REST_Response
     $event = $payload['event'] ?? null;
     if (!is_string($event)) {
         return new WP_REST_Response(['error' => 'invalid_event'], 400);
+    }
+    // "Verbindung testen" in Visibly: kein Artikel, nichts abzuholen. Ausdrücklich
+    // mit 200 beantworten wie die übrigen Starter, nicht als ignoriert.
+    if ($event === 'webhook.test') {
+        return new WP_REST_Response(['status' => 'ok', 'event' => $event], 200);
     }
     // Eine Bestätigung darf keinen weiteren Import auslösen.
     if (!in_array($event, ['article.approved', 'article.updated'], true)) {
