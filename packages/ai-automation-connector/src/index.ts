@@ -12,6 +12,9 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
+// Erzeugt von `npm run build` (prebuild) aus package.json, nicht von Hand pflegen.
+import { VERSION } from './version.js';
+
 /** Öffentlicher Host von Visibly. Die Pfade sind fest, nur der Host ist frei. */
 export const DEFAULT_BASE_URL = 'https://app.visibly-ai.com';
 
@@ -110,7 +113,7 @@ export class VisiblyClient {
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           'Content-Type': 'application/json',
-          'User-Agent': 'anycms-visibly-connector/1.0',
+          'User-Agent': `anycms-visibly-connector/${VERSION}`,
           ...(init?.headers ?? {}),
         },
       });
