@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 import re
 from abc import ABC, abstractmethod
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -155,7 +155,7 @@ class FileStore(Store):
         ordner = self.dir.joinpath(*teile)
         ordner.mkdir(parents=True, exist_ok=True)
 
-        jetzt = datetime.now(UTC).isoformat()
+        jetzt = datetime.now(timezone.utc).isoformat()
         tags = tags_von(artikel.get("keywords"))
         kopf = "\n".join(
             [
@@ -307,7 +307,7 @@ class PostgresStore(Store):
 
         teile = praefix_teile(artikel.get("url_prefix"))
         url_pfad = "/".join([*teile, slug])
-        jetzt = datetime.now(UTC).isoformat()
+        jetzt = datetime.now(timezone.utc).isoformat()
 
         # Der Pfad ist der Schluessel: eine zweite Zustellung desselben
         # Artikels aktualisiert, sie legt keinen zweiten an.

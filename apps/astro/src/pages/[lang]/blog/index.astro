@@ -5,7 +5,7 @@ import { sortPostsByDate } from '../../../lib/utils';
 import { SITE_CONFIG } from '../../../data/site-config';
 import { getCategories, getTags } from '../../../lib/data';
 import { getPublishedBlogPosts } from '../../../lib/posts';
-import { normalizeTagName } from '../../../lib/utils';
+import { normalizeTagName, slugify } from '../../../lib/utils';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE, isValidLanguage, getLanguagePrefix } from '../../../config/languages';
 
 // ANYCMS PATCH: server-rendered instead of prerendered.
@@ -328,7 +328,7 @@ const t = translations[lang] || translations.en;
                 {categories.map((category) => {
                   const count = allPosts.filter(p => p.data.category === category).length;
                   return (
-                    <a href={`${languagePrefix}/blog/category/${category.toLowerCase()}`} class="flex items-center justify-between py-2 px-3 border border-border rounded-full hover:bg-surface transition-colors">
+                    <a href={`${languagePrefix}/blog/category/${slugify(category)}`} class="flex items-center justify-between py-2 px-3 border border-border rounded-full hover:bg-surface transition-colors">
                       <span class="text-sm">{category}</span>
                       <span class="text-xs text-text-muted">{count}</span>
                     </a>

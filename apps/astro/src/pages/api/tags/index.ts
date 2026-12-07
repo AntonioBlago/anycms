@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import fs from 'fs/promises';
 import path from 'path';
 import { isValidSession } from '../../../lib/session';
+import { slugify } from '../../../lib/utils';
 
 export const POST: APIRoute = async ({ request, cookies }) => {
   // Check authentication
@@ -43,7 +44,7 @@ export const POST: APIRoute = async ({ request, cookies }) => {
     const newTag = {
       id: `tag-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
       name: name.trim(),
-      slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+      slug: slugify(name)
     };
     
     tagsData.tags.push(newTag);

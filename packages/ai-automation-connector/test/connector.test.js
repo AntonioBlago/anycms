@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { freigeben, handleWebhook, verifyWebhookSignature } from '../dist/index.js';
+import { freigeben, handleWebhook, verifyWebhookSignature, VisiblyClient } from '../dist/index.js';
 import { FileStore } from '../dist/store-files.js';
 import { getStore, istSichererSlug, resetStore } from '../dist/store.js';
 
@@ -96,6 +96,72 @@ test('unbekanntes Ereignis wird freundlich quittiert', async () => {
   // 200 statt Fehler: ein Fehler würde Wiederholungen auslösen, die nichts ändern.
   assert.equal(res.status, 200);
   assert.equal(res.body.status, 'ignored');
+});
+
+test('article.published wird nur quittiert, ohne Abruf', async () => {
+  const koerper = JSON.stringify({ event: 'article.published', article_id: 14 });
+  const echtesFetch = globalThis.fetch;
+  let abrufe = 0;
+  globalThis.fetch = async () => { abrufe++; return new Response('{}', { status: 404 }); };
+  let gerufen = false;
+  try {
+    const res = await handleWebhook(koerper, signiere(koerper), opts(async () => {
+      gerufen = true;
+      return null;
+    }));
+    // Die Bestätigung kam von hier; ein erneuter Abruf schriebe denselben
+    // Artikel noch einmal und bestätigte ihn noch einmal.
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { status: 'ignored', event: 'article.published' });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(abrufe, 0);
+    assert.equal(gerufen, false);
+  } finally {
+    globalThis.fetch = echtesFetch;
+  }
+});
+
+test('article.approved und article.updated werden weiterhin abgeholt', async () => {
+  const echtesFetch = globalThis.fetch;
+  const abgerufen = [];
+  globalThis.fetch = async (url) => {
+    abgerufen.push(String(url));
+    return new Response(JSON.stringify({ article: { id: 0 } }), { status: 404 });
+  };
+  try {
+    for (const [event, id] of [['article.approved', 15], ['article.updated', 16]]) {
+      const koerper = JSON.stringify({ event, article_id: id });
+      const res = await handleWebhook(koerper, signiere(koerper), opts(async () => null));
+      assert.equal(res.status, 202, event);
+      assert.equal(res.body.status, 'accepted', event);
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(abgerufen.some((u) => u.includes('/api/v1/articles/15')), abgerufen.join(', '));
+    assert.ok(abgerufen.some((u) => u.includes('/api/v1/articles/16')), abgerufen.join(', '));
+  } finally {
+    globalThis.fetch = echtesFetch;
+    freigeben(15);
+    freigeben(16);
+  }
+});
+
+// Visibly sieht im Log, welche Connector-Version abholt. Die Version kommt aus
+// package.json (prebuild schreibt src/version.ts), nicht aus einer Konstante.
+test('User-Agent nennt die Version aus package.json', async () => {
+  const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const echtesFetch = globalThis.fetch;
+  const agenten = [];
+  globalThis.fetch = async (_url, init) => {
+    agenten.push(init.headers['User-Agent']);
+    return new Response(JSON.stringify({ article: { id: 1 } }), { status: 200 });
+  };
+  try {
+    await new VisiblyClient({ apiKey: 'cp_test' }).fetchArticle(1);
+  } finally {
+    globalThis.fetch = echtesFetch;
+  }
+  assert.deepEqual(agenten, [`anycms-visibly-connector/${version}`]);
+  assert.match(version, /^\d+\.\d+\.\d+$/);
 });
 
 test('gültiger Webhook quittiert mit 202, bevor gearbeitet wird', async () => {

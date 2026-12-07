@@ -351,7 +351,7 @@ Yes! While this template has a built-in CMS, you can integrate any headless CMS 
 Yes! All content is stored as files (MDX for posts, JSON for settings). No database required.
 
 ### How do I add Google Analytics?
-Set `gaId` in `public/data/settings/site-config.json` or the environment variable `PUBLIC_GA_MEASUREMENT_ID`.
+Set `gaId` in `public/data/settings/site-config.json` or the environment variable `PUBLIC_GA_MEASUREMENT_ID`. Google Analytics then loads only after the visitor allows statistics in the consent prompt; cookie names and storage durations for your privacy policy are in the [root README](../../README.md#analytics-and-your-privacy-policy-astro).
 
 ### Can I customize the design?
 Absolutely! The template uses Tailwind CSS. Customize colors, fonts, and styles in `tailwind.config.mjs` and component files.

@@ -1,11 +1,20 @@
 # AI Automation Connector for WordPress
 
-## Install / update to 1.1.0
+## Install / update to 1.1.1
 
-Replace `wp-content/plugins/ai-automation-connector/ai-automation-connector.php`
-with this directory's `ai-automation-connector.php`. This is the only runtime
-file; do not upload the test scripts. Existing settings and article mappings
-are preserved. Activate the plugin if this is a new installation.
+Download `ai-automation-connector.zip` from the newest `wordpress-v…` release
+on [Releases](https://github.com/AntonioBlago/anycms/releases) and upload it
+under **Plugins > Add New Plugin > Upload Plugin** (*Plugins > Installieren >
+Plugin hochladen*); for an update, confirm **Replace current with uploaded**.
+The ZIP holds the folder `ai-automation-connector/` with
+`ai-automation-connector.php`, the only runtime file. Without a release, or
+from a fork, `sh build-zip.sh ai-automation-connector.zip` in this directory
+builds the same ZIP. With file access, replacing
+`wp-content/plugins/ai-automation-connector/ai-automation-connector.php` with
+this directory's file does the same; do not upload the test scripts. Existing
+settings and article mappings are preserved. Activate the plugin if this is a
+new installation. Keeping your own changes across updates:
+[docs/UPDATE.md](../../docs/UPDATE.md).
 
 Requirement: a Visibly account on the Standard plan or higher. The plugin
 imports articles the Content Autopilot writes, and the Autopilot (CMS
@@ -13,13 +22,28 @@ connection, project API key) is not part of the Free plan. The project-scoped
 `cp_…` key and the account-wide `lc_…` key both need Standard or higher; prefer
 the `cp_…` key, because the `lc_…` key can reach every project on the account.
 
-Under **Settings > AI Automation**, configure the shared webhook secret and
-the Visibly API key, then copy the displayed webhook URL into Visibly. Use an
-HTTPS webhook URL and preferably a project-specific `cp_…` API key. An `lc_…`
-account key can access articles from multiple projects. In Visibly, create the
-connection and copy the webhook URL here first; only click "Test connection"
-in Visibly once this plugin is installed, activated and configured, and
-answering requests, otherwise the test fails with a 404.
+Under **Settings > AI Automation**, enter the Visibly API key and the webhook
+secret; the secret must be the same as in the Visibly connection. The page
+shows the webhook URL: copy it from here into the Visibly connection, not the
+other way round. Use an HTTPS webhook URL and preferably a project-specific
+`cp_…` API key; an `lc_…` account key can access articles from multiple
+projects. **New posts arrive as** decides whether a new article starts as
+Draft (the default, review first), Pending review or Published; updates never
+change the status of an existing post. Only click "Test connection" in Visibly
+once this plugin is installed, activated and configured, and answering
+requests, otherwise the test fails with a 404.
+
+### Changes in 1.1.1
+
+- Visibly's **Test connection** (`webhook.test`) is answered with `200` and
+  `{"status":"ok","event":"webhook.test"}` instead of `202 ignored`, like the
+  other starters. Nothing is fetched or imported.
+- `GET` on the webhook route answers `405` with `Allow: POST` instead of
+  `404 rest_no_route`, so a browser check no longer reads as "not installed".
+- Header `Update URI: https://github.com/AntonioBlago/anycms`, so WordPress
+  never offers a plugin of the same name from wordpress.org as an update.
+- Released as `ai-automation-connector.zip` (tag `wordpress-v1.1.1`) for the
+  upload under Plugins.
 
 ### Changes in 1.1.0
 
@@ -69,10 +93,11 @@ depends on the site's cron setup.
 
 ## Tests
 
-Pure signature checks, without WordPress:
+Pure checks without WordPress (signature, image URL rewriting):
 
 ```sh
 php test_signature.php
+php -d zend.assertions=1 test_media.php
 ```
 
 Integration tests use real WordPress REST requests, posts, HTML filtering,
@@ -88,7 +113,10 @@ wp eval-file /path/to/apps/wordpress/test_wordpress.php
 ```
 
 `test_worker.php` is the child process used by the concurrency test. The CLI
-PHP configuration must allow `proc_open`.
+PHP configuration must allow `proc_open`. The CI (`wordpress` job in
+`.github/workflows/ci.yml`) runs all of this on every pull request against the
+latest WordPress, PHP 8.3 and MySQL 8.0.
 
-Validated with WordPress 7.1, PHP 8.3.33 and MySQL 8.0: 8 signature checks and
-31 integration tests pass. This does not test the configuration of a live site.
+Validated in CI with WordPress 7.1.5, PHP 8.3.37 and MySQL 8.0: 8 signature
+checks and 34 integration tests pass. This does not test the configuration of a
+live site.

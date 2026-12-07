@@ -14,11 +14,16 @@ articles are gone after the next deploy.
 """
 from __future__ import annotations
 
+import json
 import os
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from xml.sax.saxutils import escape as xml_escape
 
-from ai_content_autopilot import configure_visibly, contentpilot_webhook_bp
+from ai_content_autopilot import (
+    configure_visibly,
+    contentpilot_webhook_bp,
+    verify_webhook_signature,
+)
 from ai_content_autopilot.client import VisiblyClient
 from flask import Flask, Response, abort, jsonify, render_template, request
 
@@ -63,15 +68,39 @@ def _handler(artikel: dict) -> bool:
 
 def create_app() -> Flask:
     app = Flask(__name__)
+    secret = os.environ.get("VISIBLY_WEBHOOK_SECRET", "")
 
     configure_visibly(
-        webhook_secret=os.environ.get("VISIBLY_WEBHOOK_SECRET", ""),
+        webhook_secret=secret,
         api_key=os.environ.get("VISIBLY_API_KEY", ""),
         base_url=os.environ.get("VISIBLY_BASE_URL", "https://app.visibly-ai.com"),
         on_article_received=_handler,
         background=True,  # quittieren, dann arbeiten
     )
+
+    @app.before_request
+    def verbindungstest() -> Response | None:
+        # SDK 1.1.0 kennt webhook.test nicht: es holt "Artikel None" ab und
+        # antwortet 202. Ein signiertes webhook.test beantworten wir deshalb
+        # selbst mit 200; alles andere, auch 401 und 500, entscheidet das SDK.
+        if request.method != "POST" or request.path != "/webhooks/visibly" or not secret:
+            return None
+        roh = request.get_data()  # gecacht, das SDK liest dieselben Bytes
+        if not verify_webhook_signature(roh, secret, request.headers.get("X-Webhook-Signature", "")):
+            return None
+        try:
+            event = json.loads(roh).get("event")
+        except (ValueError, AttributeError):
+            return None
+        return jsonify(status="ok", event=event) if event == "webhook.test" else None
+
     app.register_blueprint(contentpilot_webhook_bp)
+
+    @app.get("/webhooks/visibly")
+    def webhook_get() -> Response:
+        # Sonst fängt die Artikel-Route GET ab und antwortet 404, was im
+        # Runbook "nicht deployt" heißt. 405 wie bei Astro und Next.js.
+        return Response(status=405, headers={"Allow": "POST"})
 
     @app.context_processor
     def _globals() -> dict:
@@ -174,7 +203,7 @@ def create_app() -> Flask:
     <link>{xml_escape(SITE_URL)}</link>
     <description>{xml_escape(SITE_DESCRIPTION)}</description>
     <atom:link href="{xml_escape(SITE_URL)}/rss.xml" rel="self" type="application/rss+xml"/>
-    <lastBuildDate>{datetime.now(UTC).strftime('%a, %d %b %Y %H:%M:%S +0000')}</lastBuildDate>
+    <lastBuildDate>{datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S +0000')}</lastBuildDate>
 {eintraege}
   </channel>
 </rss>"""

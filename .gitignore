@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# erzeugt von npm run build (prebuild) aus package.json
+packages/ai-automation-connector/src/version.ts
 .next/
 .astro/
 build/

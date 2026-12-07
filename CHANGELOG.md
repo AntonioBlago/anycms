@@ -1,0 +1,125 @@
+# Changelog
+
+Changes per component, newest first. Versions follow
+[Semantic Versioning](https://semver.org/): a patch fixes, a minor adds without
+anything to change on your side, a major tells you below what to change. How to
+pull a change into your copy without losing your own: [docs/UPDATE.md](docs/UPDATE.md).
+
+- [connector](#connector): `@anycms/ai-automation-connector` in
+  `packages/ai-automation-connector`, used by the Astro and Next.js starters.
+- [wordpress](#wordpress): the plugin in `apps/wordpress`, released as
+  `ai-automation-connector.zip` under the tag `wordpress-v<version>` on
+  [Releases](https://github.com/AntonioBlago/anycms/releases).
+- [starter](#starter): the Astro, Next.js and Flask blogs in `apps/`. They are
+  templates you own and carry no version of their own; port what you need.
+
+## connector
+
+### 1.1.0 (2026-12-07)
+
+Until this release the version stayed at 1.0.0, so a copy that says 1.0.0 can
+be any state between 2026-09-14 and 2026-12-07.
+
+- The `User-Agent` of every Pull API call carries the package version,
+  `anycms-visibly-connector/1.1.0`, read from `package.json` at build time.
+  Before it was fixed at `anycms-visibly-connector/1.0`.
+- `article.published` is only acknowledged (`200`, `status: ignored`). It
+  follows every confirmation, and fetching it again wrote and confirmed the
+  same article a second time
+  ([#13](https://github.com/AntonioBlago/anycms/pull/13)).
+- GitHub store: `ARTICLE_STORE=github` commits each article to the blog
+  repository through the GitHub Contents API, for hosts without a persistent
+  disk such as Vercel. `GithubRepo` also works on its own, which the Astro
+  starter uses for its MDX files
+  ([#4](https://github.com/AntonioBlago/anycms/pull/4),
+  [#6](https://github.com/AntonioBlago/anycms/pull/6)).
+- "Test connection" (`webhook.test`) is answered with `200` and
+  `status: ok` instead of `status: ignored` like an unknown event
+  ([#1](https://github.com/AntonioBlago/anycms/pull/1)).
+
+### 1.0.0 (2026-09-14)
+
+- First version: signature check, `202` first and fetching afterwards, a lock
+  against repeated deliveries, articles as Markdown files or in Postgres
+  (`DATABASE_URL`, `ARTICLE_STORE`).
+
+## wordpress
+
+### 1.1.1 (2026-12-07)
+
+- "Test connection" (`webhook.test`) is answered with `200` and
+  `{"status":"ok","event":"webhook.test"}` instead of `202 ignored`.
+- `GET` on the webhook route answers `405` with `Allow: POST` instead of
+  `404 rest_no_route` ([#13](https://github.com/AntonioBlago/anycms/pull/13)).
+- Header `Update URI: https://github.com/AntonioBlago/anycms`, so WordPress
+  never offers a plugin of the same name from wordpress.org as an update.
+- From this version on, each release ships `ai-automation-connector.zip` for
+  **Plugins > Add New Plugin > Upload Plugin**.
+
+### 1.1.0 (2026-09-21)
+
+- Replay protection: every actionable webhook needs a signed ISO 8601
+  `timestamp`; Visibly sends it.
+- Posts are matched only through `_aiac_article_id`, never through a slug.
+- Each update is queued, with up to five retries; drafts and pending posts are
+  not reported as published; `article.published` is acknowledged without an
+  import.
+- API calls only over HTTPS, imported HTML filtered with `wp_kses_post`.
+- On 2026-09-30, under the same version number: images from the Visibly
+  WordPress enrichment are imported into the media library.
+
+Details: [apps/wordpress/README.md](apps/wordpress/README.md).
+
+### 1.0.0 (2026-09-14)
+
+- First version.
+
+## starter
+
+### Unreleased
+
+- Astro: Google Analytics loads only after consent in a small prompt of its
+  own (statistics yes or no, choice in localStorage, "Cookie settings" in the
+  footer withdraws and deletes `_ga` and `_ga_<ID>`); without a measurement id
+  there is no prompt, and the admin loads no Google Analytics. Cookie names
+  and durations for the privacy policy are in the README.
+- Astro: one slug for posts, categories, tags and authors with umlauts
+  transliterated (`ä` to `ae`, `ö` to `oe`, `ü` to `ue`, `ß` to `ss`) in links,
+  routes, sitemap and JSON-LD; earlier spellings answer `301`. Author pages
+  are rendered on demand. A trailing slash answers `301` to the URL without
+  it (Astro and the Node adapter already did; now covered by the E2E test).
+
+### 2026-12-07
+
+- Astro and Flask answer `GET` on the webhook path with `405` and
+  `Allow: POST`. Flask answers "Test connection" itself, because the SDK 1.1.0
+  on PyPI does not, and runs on Python 3.10 and newer
+  ([#13](https://github.com/AntonioBlago/anycms/pull/13)).
+
+### 2026-12-06
+
+- Astro: `robots.txt` names its own sitemap under `SITE_URL`, the start page
+  is the blog index, layout without the upstream template's brand
+  ([#11](https://github.com/AntonioBlago/anycms/pull/11)).
+
+### 2026-12-05
+
+- Reproducible builds: `npm ci` with the committed lockfiles, also in the
+  Dockerfiles; Next.js Dockerfile repaired; Next.js security update within
+  major 15. Astro and Next.js build the connector in `prebuild` when its
+  `dist` is missing ([#10](https://github.com/AntonioBlago/anycms/pull/10)).
+- Astro: raw data under `/data/` is no longer public, the webhook publishes
+  directly by default (`VISIBLY_PUBLISH_DIRECTLY`), drafts answer `404`, and
+  only real URLs are reported back
+  ([#9](https://github.com/AntonioBlago/anycms/pull/9)).
+
+### 2026-12-04
+
+- A fresh clone builds and tests, neutral Astro sample data, CI on every pull
+  request ([#7](https://github.com/AntonioBlago/anycms/pull/7)).
+- Astro can commit articles to GitHub (`ARTICLE_STORE=github`)
+  ([#6](https://github.com/AntonioBlago/anycms/pull/6)).
+
+### 2026-09-14
+
+- First versions of the Astro, Next.js and Flask blogs.

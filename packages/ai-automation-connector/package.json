@@ -1,6 +1,6 @@
 {
   "name": "@anycms/ai-automation-connector",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Visibly Content Autopilot connector for Node-based CMS (webhook verification, pull API, markdown storage)",
   "type": "module",
   "main": "./dist/index.js",
@@ -16,6 +16,7 @@
     "src"
   ],
   "scripts": {
+    "prebuild": "node -e \"const {EOL}=require('node:os');require('node:fs').writeFileSync('src/version.ts','// Generated from package.json by npm run build.'+EOL+'export const VERSION = '+JSON.stringify(require('./package.json').version)+';'+EOL)\"",
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/connector.test.js test/github.test.js",
     "test:pg": "node --test test/postgres.test.js"

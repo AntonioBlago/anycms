@@ -16,6 +16,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const SECRET = 'whsec_e2e';
 const REPO = 'firma/blog';
@@ -172,6 +173,12 @@ try {
   });
   assert.equal(boese.status, 401, 'Falsche Signatur wurde nicht abgewiesen');
 
+  // GET im Browser oder per curl: 405 heißt "läuft, aber nur POST", 404 hieße
+  // "nicht deployt" (Runbook §6).
+  const holen = await fetch(`${SITE}/api/visibly/webhook`);
+  assert.equal(holen.status, 405, `GET auf den Webhook ergab ${holen.status}, erwartet 405`);
+  assert.equal(holen.headers.get('allow'), 'POST', 'GET auf den Webhook ohne Allow: POST');
+
   // --- Die Datei muss im Format DIESER Vorlage liegen -----------------------
   let mdx = '';
   for (let i = 0; i < 40; i++) {
@@ -260,7 +267,9 @@ try {
   const titel = start.match(/<title>([^<]*)<\/title>/)?.[1] ?? '';
   assert.ok(titel.startsWith('E2E Blog'), `Titel der Startseite ist "${titel}", erwartet Beginn mit SITE_NAME`);
   assert.match(start, /Trademark research: the first step/, 'Startseite listet den Beitrag nicht (keine Blog-Übersicht)');
-  assert.ok(start.includes('gtag/js?id=G-E2ETEST'), 'PUBLIC_GA_MEASUREMENT_ID wirkt nicht auf der Startseite');
+  // Die Mess-ID steckt im Einwilligungs-Skript, nicht in einem gtag.js-Tag.
+  assert.match(start, /<script data-consent>\(function\(\)\{const gaId = "G-E2ETEST";/, 'PUBLIC_GA_MEASUREMENT_ID wirkt nicht auf der Startseite');
+  assert.deepEqual(gaAnfragen(start), [], 'Startseite lädt Google Analytics ohne Einwilligung');
   assert.match(seite, /"publisher":\{"@type":"Organization","name":"E2E Blog"/, 'JSON-LD-Publisher ist nicht SITE_NAME');
   const aboutAntwort = await fetch(`${SITE}/about`);
   assert.equal(aboutAntwort.status, 200, `/about ergab ${aboutAntwort.status}`);
@@ -299,6 +308,275 @@ try {
 }
 
 /**
+ * Tags im HTML, die beim Laden eine Anfrage an Google Analytics auslösen
+ * (gtag.js, Pixel, Preconnect). Die URL als Text im Einwilligungs-Skript
+ * zählt nicht: sie wird erst nach Zustimmung zu einem Tag.
+ */
+function gaAnfragen(html) {
+  return [...html.matchAll(/<(?:script|link|img|iframe)\b[^>]*\b(?:src|href)=["'][^"']*(?:googletagmanager|google-analytics)[^"']*["'][^>]*>/gi)]
+    .map((m) => m[0]);
+}
+
+/**
+ * Führt das ausgelieferte Einwilligungs-Skript (<script data-consent>) in
+ * einer nachgebauten Browser-Umgebung aus: document mit Cookie-Speicher je
+ * Domain, localStorage, location. Kein Browser nötig, geprüft wird genau der
+ * Code der Seite. `speicher` und `dose` überleben den Aufruf und stehen für
+ * localStorage und die Cookies des Browsers beim nächsten Seitenaufruf.
+ */
+function seiteImBrowser(html, speicher, dose, host = 'blog.example.de') {
+  const skript = html.match(/<script data-consent>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(skript, 'Einwilligungs-Skript <script data-consent> fehlt');
+  const banner = { hidden: true };
+  const eingefuegt = [];
+  const klickHandler = [];
+  const sichtbar = (domain) => domain === host || host.endsWith(`.${domain}`);
+  const document = {
+    getElementById: (id) => (id === 'consent-banner' ? banner : null),
+    createElement: (tag) => ({ tagName: tag.toUpperCase() }),
+    head: { appendChild: (el) => { eingefuegt.push(el); return el; } },
+    addEventListener: (typ, fn) => { if (typ === 'click') klickHandler.push(fn); },
+    get cookie() {
+      return [...dose].filter(([k]) => sichtbar(k.split('|')[1]))
+        .map(([k, v]) => `${k.split('|')[0]}=${v}`).join('; ');
+    },
+    set cookie(zeile) {
+      const [paar, ...attribute] = zeile.split(';').map((s) => s.trim());
+      const name = paar.slice(0, paar.indexOf('='));
+      const wert = paar.slice(paar.indexOf('=') + 1);
+      const attr = Object.fromEntries(attribute.map((a) => {
+        const [k, ...v] = a.split('=');
+        return [k.toLowerCase(), v.join('=')];
+      }));
+      const domain = (attr.domain || host).replace(/^\./, '');
+      if (!sichtbar(domain)) return; // fremde Domain: der Browser verwirft das
+      if (attr['max-age'] !== undefined && Number(attr['max-age']) <= 0) dose.delete(`${name}|${domain}`);
+      else dose.set(`${name}|${domain}`, wert);
+    },
+  };
+  const window = {
+    document,
+    location: { hostname: host },
+    localStorage: {
+      getItem: (k) => (speicher.has(k) ? speicher.get(k) : null),
+      setItem: (k, v) => { speicher.set(k, String(v)); },
+    },
+  };
+  window.window = window;
+  vm.createContext(window);
+  vm.runInContext(skript, window);
+  const klick = (attribut, wert = '') => {
+    const ziel = { hasAttribute: (a) => a === attribut, getAttribute: (a) => (a === attribut ? wert : null) };
+    ziel.closest = () => ziel;
+    for (const fn of klickHandler) fn({ target: ziel });
+  };
+  return { window, banner, eingefuegt, klick };
+}
+
+/** Cookie-Namen von Google Analytics im Speicher, unabhängig von der Domain. */
+function gaKekse(dose) {
+  return [...dose.keys()].map((k) => k.split('|')[0]).filter((n) => n === '_ga' || n.startsWith('_ga_'));
+}
+
+/**
+ * K1: Google Analytics nur nach Einwilligung, Widerruf löscht die Cookies.
+ * `html` ist eine ausgelieferte Seite mit PUBLIC_GA_MEASUREMENT_ID=G-E2ETEST.
+ */
+function pruefeEinwilligung(html) {
+  assert.deepEqual(gaAnfragen(html), [], 'Seite lädt Google Analytics ohne Einwilligung');
+  assert.match(html, /<div id="consent-banner"[^>]*\shidden[\s>]/, 'Einwilligungsabfrage fehlt oder ist nicht standardmäßig versteckt');
+  assert.match(html, /<button type="button" data-consent-open/, 'Footer ohne Link zum Widerruf (Cookie-Einstellungen)');
+  assert.match(html, /_ga und _ga_E2ETEST|_ga and _ga_E2ETEST/, 'Abfrage nennt die Cookie-Namen nicht');
+
+  const speicher = new Map();
+  const dose = new Map();
+  const erwartetesSkript = 'https://www.googletagmanager.com/gtag/js?id=G-E2ETEST';
+
+  // Erster Besuch: Abfrage sichtbar, kein gtag.js, kein Cookie.
+  let s = seiteImBrowser(html, speicher, dose);
+  assert.equal(s.banner.hidden, false, 'Ohne gespeicherte Entscheidung erscheint keine Abfrage');
+  assert.equal(s.eingefuegt.length, 0, 'gtag.js wurde ohne Einwilligung eingefügt');
+  assert.equal(s.window.dataLayer, undefined, 'dataLayer existiert ohne Einwilligung');
+  assert.deepEqual(gaKekse(dose), [], '_ga-Cookie ohne Einwilligung');
+
+  // Ablehnen: nichts geladen, Entscheidung gespeichert, beim nächsten Aufruf keine Abfrage.
+  s.klick('data-consent-choice', 'denied');
+  assert.equal(s.banner.hidden, true);
+  assert.equal(s.eingefuegt.length, 0, 'gtag.js nach Ablehnen eingefügt');
+  assert.equal(speicher.get('anycms-consent'), 'denied');
+  s = seiteImBrowser(html, speicher, dose);
+  assert.equal(s.banner.hidden, true, 'Abfrage erscheint trotz gespeicherter Ablehnung');
+  assert.equal(s.eingefuegt.length, 0, 'gtag.js nach gespeicherter Ablehnung eingefügt');
+
+  // Footer-Link öffnet die Abfrage, Zustimmung (auch doppelt) lädt genau ein gtag.js.
+  s.klick('data-consent-open');
+  assert.equal(s.banner.hidden, false, 'Cookie-Einstellungen öffnen die Abfrage nicht');
+  s.klick('data-consent-choice', 'granted');
+  s.klick('data-consent-choice', 'granted');
+  assert.equal(s.eingefuegt.length, 1, `Nach Zustimmung ${s.eingefuegt.length} gtag.js statt genau einem`);
+  assert.equal(s.eingefuegt[0].src, erwartetesSkript);
+  assert.ok([...s.window.dataLayer].some((a) => a[0] === 'config' && a[1] === 'G-E2ETEST'), 'gtag config mit der Mess-ID fehlt');
+  assert.equal(speicher.get('anycms-consent'), 'granted');
+
+  // Nächster Seitenaufruf mit Zustimmung: genau ein gtag.js, keine Abfrage.
+  s = seiteImBrowser(html, speicher, dose);
+  assert.equal(s.banner.hidden, true, 'Abfrage erscheint trotz gespeicherter Zustimmung');
+  assert.equal(s.eingefuegt.length, 1, 'Nach gespeicherter Zustimmung nicht genau ein gtag.js');
+  // gtag.js setzt seine Cookies auf die Hauptdomain; ein fremdes Cookie bleibt.
+  s.window.document.cookie = '_ga=GA1.1.123.456; Max-Age=63072000; path=/; domain=.example.de';
+  s.window.document.cookie = '_ga_E2ETEST=GS1.1.789; Max-Age=63072000; path=/; domain=.example.de';
+  s.window.document.cookie = 'theme=dark; path=/';
+  assert.deepEqual(gaKekse(dose).sort(), ['_ga', '_ga_E2ETEST']);
+
+  // Widerruf über den Footer-Link: _ga und _ga_<ID> gelöscht, Messung aus.
+  s.klick('data-consent-open');
+  s.klick('data-consent-choice', 'denied');
+  assert.deepEqual(gaKekse(dose), [], `Nach Widerruf noch GA-Cookies: ${gaKekse(dose)}`);
+  assert.ok(dose.has('theme|blog.example.de'), 'Widerruf hat ein fremdes Cookie gelöscht');
+  assert.equal(s.window['ga-disable-G-E2ETEST'], true, 'Messung läuft nach Widerruf auf der Seite weiter');
+  assert.equal(speicher.get('anycms-consent'), 'denied');
+  s = seiteImBrowser(html, speicher, dose);
+  assert.equal(s.eingefuegt.length, 0, 'gtag.js nach Widerruf wieder eingefügt');
+}
+
+/**
+ * K2 bis K4 und K1 an Beiträgen mit Umlauten: eine Slug-Schreibweise (ä->ae
+ * usw.) in Links, Routen, Sitemap und JSON-LD, 301 von früheren
+ * Schreibweisen und vom Schrägstrich am Ende, Einwilligung vor Analytics.
+ */
+async function urlsUndEinwilligung(PORT) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  let postsDir;
+  let server;
+  try {
+    postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-urls-'));
+    await mkdir(path.join(postsDir, 'de'));
+    const beitrag = (titel, autor) => [
+      '---',
+      `title: "${titel}"`,
+      'description: "Beitrag mit Umlauten in Kategorie und Tags"',
+      'publishDate: 2026-12-01T00:00:00.000Z',
+      'updateDate: 2026-12-01T00:00:00.000Z',
+      `author: "${autor}"`,
+      'category: "Rückbildung Tipps"',
+      'tags: ["Beckenboden Übungen","Größe"]',
+      'draft: false',
+      '---',
+      '',
+      '## Größe zählt',
+      '',
+      'Text.',
+      '',
+    ].join('\n');
+    // Fünf Beiträge, denn Tag-Seiten kommen erst ab fünf in die Sitemap.
+    for (let i = 1; i <= 5; i++) {
+      await writeFile(path.join(postsDir, `rueckbildung-${i}.mdx`), beitrag(`Rückbildung Teil ${i}`, i === 1 ? 'Anna Müller' : 'admin'));
+    }
+    await writeFile(path.join(postsDir, 'de', 'rueckbildung-de.mdx'), beitrag('Rückbildung auf Deutsch', 'admin'));
+
+    server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir,
+             PUBLIC_GA_MEASUREMENT_ID: 'G-E2ETEST', ARTICLE_STORE: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stderr.on('data', (d) => process.stderr.write(`[astro urls] ${d}`));
+    assert.ok(await warteAuf(`${SITE}/health`), 'Astro-Server ist nicht hochgekommen');
+
+    const holen = async (pfad) => {
+      const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual' });
+      return { status: antwort.status, ort: antwort.headers.get('location'), kekse: antwort.headers.getSetCookie(), text: await antwort.text() };
+    };
+
+    // --- K2: eine Schreibweise in Seiten-Routen, Links und JSON-LD -----------
+    const kanonisch = {
+      '/blog/rueckbildung-1': 'Rückbildung Teil 1',
+      '/blog/category/rueckbildung-tipps': 'Rückbildung Teil 1',
+      '/blog/tag/beckenboden-uebungen': 'Rückbildung Teil 1',
+      '/blog/tag/groesse': 'Rückbildung Teil 1',
+      '/de/blog/category/rueckbildung-tipps': 'Rückbildung auf Deutsch',
+      '/de/blog/tag/beckenboden-uebungen': 'Rückbildung auf Deutsch',
+      '/author/admin': 'Rückbildung Teil 2',
+      '/author/anna-mueller': 'Rückbildung Teil 1',
+    };
+    const seiten = {};
+    for (const [pfad, titel] of Object.entries(kanonisch)) {
+      const r = await holen(pfad);
+      assert.equal(r.status, 200, `GET ${pfad} ergab ${r.status}`);
+      assert.ok(r.text.includes(titel), `${pfad} listet "${titel}" nicht`);
+      const canonical = r.text.match(/<link rel="canonical" href="([^"]+)"/)?.[1];
+      assert.equal(canonical, `${SITE}${pfad}`, `Canonical von ${pfad} ist ${canonical}`);
+      assert.deepEqual(r.kekse.filter((k) => /^_ga/.test(k)), [], `${pfad} setzt ein _ga-Cookie`);
+      seiten[pfad] = r.text;
+    }
+    const beitragsSeite = seiten['/blog/rueckbildung-1'];
+    for (const link of ['/blog/category/rueckbildung-tipps', '/blog/tag/beckenboden-uebungen', '/blog/tag/groesse']) {
+      assert.ok(beitragsSeite.includes(`href="${link}"`), `Beitrag verlinkt nicht auf ${link}`);
+    }
+    assert.ok(beitragsSeite.includes(`"@id":"${SITE}/blog/category/rueckbildung-tipps"`), 'Breadcrumb-JSON-LD nutzt nicht den Kategorie-Slug');
+    assert.match(beitragsSeite, /id="groesse-zaehlt"/, 'Überschriften-Anker ohne Umlaut-Transliteration');
+
+    // --- K4: interne Links in genau einer Schreibweise ------------------------
+    for (const [pfad, html] of Object.entries({ ...seiten, '/': (await holen('/')).text, '/blog': (await holen('/blog')).text })) {
+      const intern = [...html.matchAll(/href="(\/(?!\/)[^"#?]*)/g)].map((m) => m[1]).filter((h) => h !== '/');
+      const falsch = intern.filter((h) => h.endsWith('/') || /\s|%20|[äöüÄÖÜß]/.test(decodeURIComponent(h)) || /%[0-9a-f]{2}/i.test(h));
+      assert.deepEqual(falsch, [], `${pfad} verlinkt intern mit Schrägstrich am Ende, Leerzeichen oder Umlaut`);
+    }
+
+    // --- Sitemap: nur kanonische URLs, ohne Leerzeichen, %20 oder Umlaut ------
+    const sitemap = (await holen('/sitemap.xml')).text;
+    const locs = [...sitemap.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
+    for (const loc of [`${SITE}/blog/category/rueckbildung-tipps`, `${SITE}/de/blog/category/rueckbildung-tipps`,
+                       `${SITE}/blog/tag/beckenboden-uebungen`, `${SITE}/blog/rueckbildung-1`]) {
+      assert.ok(locs.includes(loc), `Sitemap ohne ${loc}`);
+    }
+    const unsauber = locs.filter((l) => /\s|%20|[äöüÄÖÜß]|%[0-9a-f]{2}/i.test(l) || (l.endsWith('/') && l !== `${SITE}/`));
+    assert.deepEqual(unsauber, [], 'Sitemap enthält URLs mit Leerzeichen, %20, Umlaut oder Schrägstrich am Ende');
+    assert.equal(new Set(locs).size, locs.length, 'Sitemap enthält doppelte URLs');
+
+    // --- K3: frühere Schreibweisen antworten 301 auf die neue -----------------
+    const frueher = {
+      '/blog/category/r%C3%BCckbildung%20tipps': '/blog/category/rueckbildung-tipps', // alte Sitemap, Kategorie-Links
+      '/blog/category/R%C3%BCckbildung%20Tipps': '/blog/category/rueckbildung-tipps',
+      '/blog/category/r%C3%BCckbildung-tipps': '/blog/category/rueckbildung-tipps', // lib/data.ts, AuthorSidebar
+      '/blog/category/rckbildung-tipps': '/blog/category/rueckbildung-tipps', // slugify ohne Umlaute
+      '/blog/tag/beckenboden-bungen': '/blog/tag/beckenboden-uebungen',
+      '/blog/tag/gre': '/blog/tag/groesse',
+      '/de/blog/category/r%C3%BCckbildung%20tipps': '/de/blog/category/rueckbildung-tipps',
+      '/de/blog/tag/beckenboden-bungen': '/de/blog/tag/beckenboden-uebungen',
+      '/author/anna%20m%C3%BCller': '/author/anna-mueller',
+    };
+    for (const [alt, neu] of Object.entries(frueher)) {
+      const r = await holen(alt);
+      assert.equal(r.status, 301, `GET ${alt} ergab ${r.status}, erwartet 301`);
+      assert.equal(r.ort, neu, `GET ${alt} leitet auf ${r.ort} statt ${neu}`);
+    }
+    // Negativfall: ein unbekannter Slug wird nicht umgeleitet.
+    assert.notEqual((await holen('/blog/category/gibt-es-nicht')).status, 301, 'Unbekannte Kategorie wird umgeleitet');
+
+    // --- K4: Schrägstrich am Ende antwortet 301 auf die kanonische Form -------
+    for (const pfad of [...Object.keys(kanonisch), '/blog', '/about', '/de/blog', '/sitemap.xml', '/rss.xml']) {
+      const r = await holen(`${pfad}/`);
+      assert.equal(r.status, 301, `GET ${pfad}/ ergab ${r.status}, erwartet 301`);
+      assert.equal(r.ort, pfad, `GET ${pfad}/ leitet auf ${r.ort} statt ${pfad}`);
+    }
+    const mitAbfrage = await holen('/blog/?seite=2');
+    assert.equal(mitAbfrage.ort, '/blog?seite=2', 'Query-String geht bei der Weiterleitung verloren');
+
+    // --- K1: Einwilligung, auf Englisch und auf Deutsch -----------------------
+    pruefeEinwilligung(beitragsSeite);
+    const deutsch = seiten['/de/blog/category/rueckbildung-tipps'];
+    assert.match(deutsch, /Cookie-Einstellungen/, 'Deutsche Seite ohne deutschen Widerruf-Link');
+    assert.match(deutsch, /bis zu 2 Jahre gespeichert/, 'Deutsche Abfrage nennt die Speicherdauer nicht');
+    pruefeEinwilligung(deutsch);
+
+    console.log('E2E URLs und Einwilligung bestanden: Slugs mit ae/oe/ue/ss in Routen, Links, JSON-LD und Sitemap, 301 von alten Schreibweisen und vom Schrägstrich am Ende, gtag.js erst nach Zustimmung und genau einmal, Widerruf löscht _ga und _ga_<ID>');
+  } finally {
+    server?.kill();
+    if (postsDir) await rm(postsDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Negativfall in einem leeren Arbeitsordner, damit im Repo nichts geschrieben
  * wird: site-config.json ohne locale, navItems, social und features, kein
  * POSTS_DIR, und ein Admin speichert die Einstellungen.
@@ -332,6 +610,7 @@ async function ohneDaten(PORT) {
       ADMIN_PASS: 'e2e-pass',
     };
     delete env.POSTS_DIR;
+    delete env.PUBLIC_GA_MEASUREMENT_ID;
     server = spawn(process.execPath, [path.resolve('dist/server/entry.mjs')], {
       cwd: ordner,
       env,
@@ -353,7 +632,10 @@ async function ohneDaten(PORT) {
 
     const blog = await fetch(`${SITE}/blog`);
     assert.equal(blog.status, 200, `/blog ergab ${blog.status} bei unvollständiger site-config.json`);
-    assert.match(await blog.text(), /No blog posts yet\./, 'Ohne POSTS_DIR ist /blog nicht leer');
+    const blogHtml = await blog.text();
+    assert.match(blogHtml, /No blog posts yet\./, 'Ohne POSTS_DIR ist /blog nicht leer');
+    // Ohne Mess-ID: keine Einwilligungsabfrage, kein Skript, kein Footer-Link.
+    assert.doesNotMatch(blogHtml, /consent-banner|data-consent|googletagmanager/, 'Ohne Mess-ID erscheint eine Einwilligungsabfrage oder Google Analytics');
 
     // Admin speichert die Einstellungen: nur die JSON ändert sich.
     // Ohne security.allowedDomains ignoriert Astro den Host-Header und prüft
@@ -408,3 +690,4 @@ await lauf('github', 4397, 'true');
 // Nur VISIBLY_PUBLISH_DIRECTLY=false legt Entwürfe an.
 await lauf('files', 4393, 'false');
 await ohneDaten(4395);
+await urlsUndEinwilligung(4391);

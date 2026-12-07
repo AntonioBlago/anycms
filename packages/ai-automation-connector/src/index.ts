@@ -11,6 +11,9 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
+// Erzeugt von `npm run build` (prebuild) aus package.json, nicht von Hand pflegen.
+import { VERSION } from './version.js';
+
 /** Öffentlicher Host von Visibly. Die Pfade sind fest, nur der Host ist frei. */
 export const DEFAULT_BASE_URL = 'https://app.visibly-ai.com';
 
@@ -109,7 +112,7 @@ export class VisiblyClient {
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           'Content-Type': 'application/json',
-          'User-Agent': 'anycms-visibly-connector/1.0',
+          'User-Agent': `anycms-visibly-connector/${VERSION}`,
           ...(init?.headers ?? {}),
         },
       });
@@ -232,7 +235,10 @@ export async function handleWebhook(
     return { status: 200, body: { status: 'ok', event } };
   }
 
-  if (!articleId || !['article.approved', 'article.updated', 'article.published'].includes(event)) {
+  // Nur diese beiden bringen neuen Inhalt. article.published folgt auf jede
+  // eigene Bestätigung; erneut abzurufen hieße, denselben Artikel noch einmal
+  // zu schreiben und noch einmal zu bestätigen.
+  if (!articleId || !['article.approved', 'article.updated'].includes(event)) {
     // Unbekannte Ereignisse werden freundlich quittiert: ein Fehler würde den
     // Sender zu Wiederholungen verleiten, die nie etwas ändern.
     return { status: 200, body: { status: 'ignored', event } };

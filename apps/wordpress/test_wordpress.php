@@ -148,11 +148,33 @@ aiac_test('Invalid article IDs cannot be coerced into another article', static f
 aiac_test('Oversized request rejected', static function () {
     aiac_test_assert(aiac_handle_webhook(aiac_test_request(['padding' => str_repeat('x', 65536)]))->get_status() === 413);
 });
-aiac_test('Published notifications and connection tests never import', static function () {
-    foreach (['article.published', 'webhook.test', 'article.failed'] as $event) {
-        aiac_test_assert(aiac_handle_webhook(aiac_test_request(['event' => $event]))->get_status() === 202);
+aiac_test('Connection test answers 200 ok and never imports', static function () {
+    $response = aiac_handle_webhook(aiac_test_request(['event' => 'webhook.test']));
+    aiac_test_assert($response->get_status() === 200, 'webhook.test status ' . $response->get_status());
+    aiac_test_assert($response->get_data() === ['status' => 'ok', 'event' => 'webhook.test']);
+    aiac_test_assert(!aiac_test_jobs() && !$GLOBALS['http']);
+    // article.approved stays as it was: 202 accepted and one job.
+    $response = aiac_handle_webhook(aiac_test_request());
+    aiac_test_assert($response->get_status() === 202 && $response->get_data()['status'] === 'accepted');
+    aiac_test_assert(count(aiac_test_jobs()) === 1);
+});
+aiac_test('Published notifications and unknown events never import', static function () {
+    foreach (['article.published', 'article.failed'] as $event) {
+        $response = aiac_handle_webhook(aiac_test_request(['event' => $event]));
+        aiac_test_assert($response->get_status() === 202 && $response->get_data()['status'] === 'ignored', $event);
     }
     aiac_test_assert(!aiac_test_jobs());
+});
+aiac_test('Unsigned connection test is still rejected', static function () {
+    $response = rest_do_request(aiac_test_request(['event' => 'webhook.test'], 'sha256=' . str_repeat('0', 64)));
+    aiac_test_assert($response->get_status() === 401);
+});
+aiac_test('GET on the webhook route answers 405 with Allow: POST', static function () {
+    $request = new WP_REST_Request('GET', '/ai-automation/v1/webhook');
+    // Wie bei einer echten HTTP-Anfrage: serve_request wendet rest_post_dispatch an.
+    $response = apply_filters('rest_post_dispatch', rest_do_request($request), rest_get_server(), $request);
+    aiac_test_assert($response->get_status() === 405, 'GET status ' . $response->get_status());
+    aiac_test_assert(($response->get_headers()['Allow'] ?? '') === 'POST', 'Allow: ' . ($response->get_headers()['Allow'] ?? ''));
 });
 aiac_test('Replay rejected both during and after successful processing', static function () {
     $request = aiac_test_request();

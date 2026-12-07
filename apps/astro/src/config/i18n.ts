@@ -153,3 +153,42 @@ export function t(language: string, key: keyof Translations): string {
   const trans = getTranslations(language);
   return trans[key];
 }
+
+/**
+ * ANYCMS PATCH: texts of the consent prompt for Google Analytics
+ * (components/common/CookieConsent.astro). `{id}` becomes the measurement id
+ * without "G-", i.e. the real cookie name. German and English are built in;
+ * other languages or own wording go into translations.json as
+ * `"<lang>": { "consent": { "title": "...", ... } }`, English is the fallback.
+ */
+export interface ConsentTexts {
+  title: string;
+  text: string;
+  accept: string;
+  decline: string;
+  settings: string;
+}
+
+const CONSENT_TEXTS: Record<string, ConsentTexts> = {
+  en: {
+    title: 'Statistics',
+    text: 'With your consent, this website uses Google Analytics to count visits and see which pages are read. Google Analytics then sets the cookies _ga and _ga_{id}, each stored for up to 2 years. Without consent, no statistics are collected. You can change your choice at any time under "Cookie settings" at the bottom of the page.',
+    accept: 'Allow statistics',
+    decline: 'Decline',
+    settings: 'Cookie settings',
+  },
+  de: {
+    title: 'Statistik',
+    text: 'Mit Ihrer Einwilligung nutzt diese Website Google Analytics, um Besuche zu zählen und zu sehen, welche Seiten gelesen werden. Google Analytics setzt dann die Cookies _ga und _ga_{id}, die jeweils bis zu 2 Jahre gespeichert werden. Ohne Einwilligung wird keine Statistik erhoben. Ihre Entscheidung können Sie jederzeit unter „Cookie-Einstellungen“ am Seitenende ändern.',
+    accept: 'Statistik erlauben',
+    decline: 'Ablehnen',
+    settings: 'Cookie-Einstellungen',
+  },
+};
+
+export function getConsentTexts(language: string | undefined, measurementId: string): ConsentTexts {
+  const lang = language ?? '';
+  const eigene = (translations[lang] as unknown as { consent?: Partial<ConsentTexts> } | undefined)?.consent;
+  const texte = { ...(CONSENT_TEXTS[lang] ?? CONSENT_TEXTS.en), ...eigene };
+  return { ...texte, text: texte.text.replace('{id}', measurementId.replace(/^G-/, '')) };
+}

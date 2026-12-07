@@ -70,18 +70,83 @@ jobs:
           echo "Build bricht wie erwartet ab"
 
   flask:
+    name: flask ${{ matrix.python }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 ist die älteste Version, die der Starter unterstützt; das
+        # Docker-Image nutzt 3.12.
+        python: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Installieren und testen
         working-directory: apps/flask
         run: |
           pip install -r requirements.txt
           python test_e2e.py
           python test_store.py
+
+  # Das Plugin auf echtem WordPress: REST-Route, Posts, KSES, Optionen, Cron
+  # und parallele PHP-Prozesse. Ausgehendes HTTP fängt der Test ab.
+  wordpress:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: wordpress
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mysqli
+          tools: wp-cli
+          # Sonst überspringt PHP die assert()-Aufrufe in test_media.php.
+          ini-values: zend.assertions=1
+      - name: Syntax
+        working-directory: apps/wordpress
+        run: for f in *.php; do php -l "$f"; done
+      - name: Tests ohne WordPress
+        working-directory: apps/wordpress
+        run: |
+          php test_signature.php
+          php test_media.php
+          # Node signiert, PHP prüft dieselben Bytes, auch mit Umlauten.
+          printf '{"event":"article.approved","article_id":1,"title":"Grüße"}' > "$RUNNER_TEMP/koerper.json"
+          sig=$(node -e "const c=require('crypto');process.stdout.write('sha256='+c.createHmac('sha256','whsec_ci').update(require('fs').readFileSync(process.argv[1])).digest('hex'))" "$RUNNER_TEMP/koerper.json")
+          php test_interop.php "$RUNNER_TEMP/koerper.json" "$sig" whsec_ci
+      - name: Wegwerf-WordPress aufsetzen
+        run: |
+          wp core download --path="$RUNNER_TEMP/wp" --quiet
+          wp config create --path="$RUNNER_TEMP/wp" --dbname=wordpress --dbuser=root --dbpass=root --dbhost=127.0.0.1 --extra-php <<'PHP'
+          define('AIAC_TESTING', true);
+          PHP
+          wp core install --path="$RUNNER_TEMP/wp" --url=http://localhost --title=CI --admin_user=ci --admin_password=ci --admin_email=ci@example.org --skip-email
+      - name: Integrationstests
+        run: wp eval-file apps/wordpress/test_wordpress.php --path="$RUNNER_TEMP/wp"
+      # Dasselbe Skript wie release.yml. wp plugin install nimmt denselben Weg
+      # wie "Plugin hochladen"; ein ZIP ohne Ordner muss die Prüfung scheitern lassen.
+      - name: Upload-ZIP, Negativfall ZIP ohne Ordner
+        run: |
+          sh apps/wordpress/build-zip.sh "$RUNNER_TEMP/ai-automation-connector.zip"
+          unzip -l "$RUNNER_TEMP/ai-automation-connector.zip"
+          wp plugin install "$RUNNER_TEMP/ai-automation-connector.zip" --path="$RUNNER_TEMP/wp"
+          wp plugin get ai-automation-connector --fields=name,version,status --path="$RUNNER_TEMP/wp"
+          zip -j "$RUNNER_TEMP/ohne-ordner.zip" apps/wordpress/ai-automation-connector.php
+          if sh apps/wordpress/build-zip.sh --check "$RUNNER_TEMP/ohne-ordner.zip"; then
+            echo "ZIP ohne Ordner wurde angenommen"; exit 1
+          fi
 
   # Genau das, was Railway baut: Image aus der Repo-Wurzel, dann der Container
   # mit Standardwerten. Fängt fehlende Pfade im Dockerfile und tote Container.
@@ -93,11 +158,11 @@ jobs:
       matrix:
         include:
           - app: astro
-            pruefungen: "/=200 /robots.txt=200"
+            pruefungen: "/=200 /robots.txt=200 /api/visibly/webhook=405"
           - app: nextjs
             pruefungen: "/=200 /api/visibly/webhook=405"
           - app: flask
-            pruefungen: "/=200"
+            pruefungen: "/=200 /webhooks/visibly=405"
     steps:
       - uses: actions/checkout@v4
       - name: Image bauen
@@ -148,7 +213,7 @@ jobs:
           for v in $(git grep -ohE 'process\.env\.[A-Z_]+|environ(\.get)?\("[A-Z_]+|environ\["[A-Z_]+' -- apps packages | grep -oE '[A-Z_]{3,}$' | sort -u | grep -vxE 'PORT|HOST|NODE_ENV|TEST_DATABASE_URL'); do
             grep -q "\`$v\`" README.md || { echo "Variable fehlt in der README-Tabelle: $v"; fehler=1; }
           done
-          ! git grep -n 'CONTENTPILOT[_]WEBHOOK_SECRET' || fehler=1
+          ! git grep -n 'CONTENTPILOT[_]WEBHOOK_SECRET' -- . ':!.env.example' || fehler=1
           ! git grep -nE 'does not currently create CMS connections|cannot perform this setup|MCP cannot list' -- docs || fehler=1
           # Die 202-Regel steht genau einmal ausformuliert, README und Runbook verlinken.
           test "$(git grep -l 'continuation primitive' -- '*.md')" = docs/CONTRACT.md || { echo "202-Regel nicht nur in CONTRACT.md"; fehler=1; }
@@ -159,8 +224,9 @@ jobs:
           for c in webhook_secret_missing api_key_missing invalid_timestamp; do
             grep -q "\`$c\`" README.md || { echo "Fehlertabelle ohne $c"; fehler=1; }
           done
-          # Runbook §6 darf 405 auf GET nicht als Deploy-Beleg verlangen (Astro, Flask: 404).
-          ! grep -niE 'commonly[^0-9]{0,3}405|returns? [^.]*405[^.]*not .?404' docs/AGENT_CONNECTOR_SETUP.md || fehler=1
+          # Runbook §6 nutzt GET 405 mit Allow: POST als Deploy-Pruefung fuer alle vier Starter (siehe Smoke-Test oben).
+          grep -qE 'GET <webhook-url>.{0,12}405.{0,20}Allow: POST' docs/AGENT_CONNECTOR_SETUP.md || { echo "Runbook §6 ohne GET 405"; fehler=1; }
+          ! grep -niE 'Astro and Flask answer .?404|(Astro|Flask)[^.]*answers? .?404 even' docs/AGENT_CONNECTOR_SETUP.md || fehler=1
           test -f AGENTS.md && [ "$(wc -l < AGENTS.md)" -le 15 ] || { echo "AGENTS.md fehlt oder hat mehr als 15 Zeilen"; fehler=1; }
           for f in AGENTS.md CLAUDE.md apps/nextjs/README.md apps/flask/README.md; do
             for ziel in $(grep -oE '\]\([^)#]+' "$f" | sed 's/^](//' | grep -vE '^[a-z]+:'); do

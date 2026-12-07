@@ -110,7 +110,7 @@ Follow [CONTRACT.md](CONTRACT.md) and the matching starter implementation. At mi
 - Read and verify the exact raw request bytes with HMAC-SHA256 before parsing JSON. Use a constant-time signature comparison.
 - Reject missing or invalid signatures with `401`. Do not log the secret, signature, API key, or full credential-bearing environment.
 - Handle `webhook.test` before any article lookup. It has no `article_id`; answer `200` with `{"status":"ok","event":"webhook.test"}` and do not call the Pull API.
-- Fetch only for `article.approved` and `article.updated`. Acknowledge `article.published` and any other notification without fetching (see the event table in [CONTRACT.md](CONTRACT.md#events)).
+- Fetch only for `article.approved` and `article.updated`. Acknowledge `article.published` and any other notification without fetching (see the event table in [CONTRACT.md](CONTRACT.md#events)). The Node connector and the WordPress plugin only acknowledge `article.published`; the Flask starter's SDK still fetches it until the SDK is fixed, so do not subscribe a Flask connection to that event.
 - Fetch article data from Visibly using `VISIBLY_API_KEY`. Do not trust article content or slugs as filesystem paths; validate and normalize paths before writing.
 - Make processing idempotent by article ID and revision or another durable event key. A retry must not create duplicate posts or commits.
 - Persist the article before calling the Visibly confirm endpoint. Confirm only the URL that the CMS can actually serve.
@@ -183,8 +183,8 @@ Inspect that provider's current deployment and secret-management mechanism. Give
 
 Run the project's tests and build first. Then verify the deployed endpoint using harmless checks:
 
-1. Visibly's signed test event: **Test connection** in the UI, or `test_cms_connection` through the MCP. Astro and Next.js answer `200` with `{"status":"ok","event":"webhook.test"}`; WordPress (`202`, `ignored`) and Flask with SDK 1.1.0 (`202`, `accepted`) also pass, Visibly reads `202` as success. A pass proves URL and secret, not article delivery. On failure, read the status and the `error` field against the [README error table](../README.md#5-test-the-connection-in-visibly).
-2. Do not use a plain `GET <webhook-url>` as deploy check: Next.js answers `405`, but Astro and Flask answer `404` even when the connector runs.
+1. `GET <webhook-url>` returns `405` with `Allow: POST`, not `404`. All four starters (Astro, Next.js, Flask, WordPress) answer this way; `404` means nothing is deployed at that path.
+2. Visibly's signed test event: **Test connection** in the UI, or `test_cms_connection` through the MCP. All four starters answer `200` with `{"status":"ok","event":"webhook.test"}`. A pass proves URL and secret, not article delivery. On failure, read the status and the `error` field against the [README error table](../README.md#5-test-the-connection-in-visibly).
 3. A deliberately invalid signature returns `401` and does not reach the handler.
 4. With the project key, a read-only Pull API request succeeds. Never include the key in terminal output or screenshots.
 5. Verify the chosen store can persist and serve content. Use a staging project, test record, or approved draft and clean it up afterward.
@@ -198,6 +198,7 @@ Report, in plain language:
 
 - Hosting provider, deployed URL, and webhook URL.
 - Storage choice and whether it survives redeploy/restart.
+- Astro with `PUBLIC_GA_MEASUREMENT_ID`: Google Analytics loads only after consent in the starter's own prompt. Hand the user the entries for the privacy policy: `anycms-consent` (localStorage, the choice, until the visitor clears the browser storage), `_ga` and `_ga_<ID>` (cookies from Google Analytics, only after consent, 2 years; `<ID>` is the measurement id without `G-`), `admin-session` (cookie, admin login only, 24 hours). Details: [README](../README.md#analytics-and-your-privacy-policy-astro).
 - Build/test results and the exact external checks that passed or failed.
 - Which values were configured, by variable name only. Never include their values.
 - Anything the user still needs to do in Visibly, the host dashboard, or the provider account.

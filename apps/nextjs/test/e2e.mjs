@@ -129,6 +129,8 @@ try {
     body: koerper,
   });
   pruefe('Falsche Signatur wird abgewiesen', boese.status === 401);
+  const holen = await fetch(`${SITE}/api/visibly/webhook`);
+  pruefe('GET auf den Webhook ergibt 405', holen.status === 405, `bekam ${holen.status}`);
 
   // ── Warten, bis der Hintergrundlauf durch ist ────────────────────────────
   let start = '';

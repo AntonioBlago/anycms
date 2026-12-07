@@ -60,6 +60,12 @@ ARTIKEL = {
 }
 
 bestaetigt: list[dict] = []
+abrufe: list[str] = []
+
+
+def signiert(koerper: bytes) -> dict:
+    sig = "sha256=" + hmac.new(SECRET.encode(), koerper, hashlib.sha256).hexdigest()
+    return {"Content-Type": "application/json", "X-Webhook-Signature": sig}
 
 
 class FakeVisibly(BaseHTTPRequestHandler):
@@ -75,6 +81,7 @@ class FakeVisibly(BaseHTTPRequestHandler):
         return 0
 
     def do_GET(self) -> None:  # noqa: N802 - von BaseHTTPRequestHandler vorgegeben
+        abrufe.append(self.path or "")
         a = ARTIKEL.get(self._id())
         self._json({"article": a} if a else {}, 200 if a else 404)
 
@@ -132,6 +139,24 @@ def main() -> int:
 
     # ── Leerer Zustand ───────────────────────────────────────────────────────
     pruefe("Leerer Zustand ist ehrlich", "No articles yet" in hole("/"))
+
+    # ── Verbindungstest und GET (Runbook §6) ─────────────────────────────────
+    koerper = json.dumps({"event": "webhook.test", "timestamp": "2026-09-14T10:00:00Z"}).encode()
+    res = client.post("/webhooks/visibly", data=koerper, headers=signiert(koerper))
+    pruefe("webhook.test ergibt 200", res.status_code == 200, f"bekam {res.status_code}")
+    pruefe("webhook.test meldet status ok",
+           (res.get_json(silent=True) or {}).get("status") == "ok", res.get_data(as_text=True))
+    time.sleep(0.5)  # SDK 1.1.0 holte hier im Hintergrund "Artikel None" ab
+    pruefe("webhook.test ruft keinen Artikel ab", not abrufe, f"{len(abrufe)} Abrufe: {abrufe}")
+    falsch = client.post(
+        "/webhooks/visibly", data=koerper,
+        headers={"Content-Type": "application/json", "X-Webhook-Signature": "sha256=falsch"},
+    )
+    pruefe("webhook.test mit falscher Signatur ergibt 401", falsch.status_code == 401,
+           f"bekam {falsch.status_code}")
+    holen = client.get("/webhooks/visibly")
+    pruefe("GET auf den Webhook ergibt 405", holen.status_code == 405, f"bekam {holen.status_code}")
+    pruefe("405 nennt Allow: POST", holen.headers.get("Allow") == "POST", str(holen.headers.get("Allow")))
 
     # ── Zustellung ───────────────────────────────────────────────────────────
     begonnen = time.monotonic()
@@ -232,6 +257,18 @@ def main() -> int:
            client.get("/blog/../../etc").status_code in (308, 404))
     pruefe("Suchseite laedt", client.get("/search").status_code == 200)
     pruefe("Suchseite ist auf noindex", "noindex" in hole("/search"))
+
+    # ── Ohne Secret kein Verbindungstest ─────────────────────────────────────
+    # Ein HMAC mit leerem Schlüssel kann jeder bilden; ohne Secret muss die
+    # Antwort 500 bleiben (Konfigurationsfehler), nie 200.
+    os.environ["VISIBLY_WEBHOOK_SECRET"] = ""
+    ohne = anwendung.create_app().test_client()
+    koerper = json.dumps({"event": "webhook.test"}).encode()
+    leer = "sha256=" + hmac.new(b"", koerper, hashlib.sha256).hexdigest()
+    res = ohne.post("/webhooks/visibly", data=koerper,
+                    headers={"Content-Type": "application/json", "X-Webhook-Signature": leer})
+    pruefe("Ohne Secret beantwortet webhook.test nicht mit 200", res.status_code == 500,
+           f"bekam {res.status_code}")
 
     fake.shutdown()
     print("\n".join(befunde))

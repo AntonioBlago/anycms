@@ -20,7 +20,6 @@ if (!isValidSession(sessionToken?.value)) {
 }
 
 const currentPath = Astro.url.pathname;
-const GA_MEASUREMENT_ID = import.meta.env.PUBLIC_GA_MEASUREMENT_ID;
 ---
 
 <!DOCTYPE html>
@@ -41,18 +40,8 @@ const GA_MEASUREMENT_ID = import.meta.env.PUBLIC_GA_MEASUREMENT_ID;
     
     <ViewTransitions />
     
-    <!-- Google Analytics -->
-    {GA_MEASUREMENT_ID && (
-      <>
-        <script async src={`https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`}></script>
-        <script define:vars={{ GA_MEASUREMENT_ID }}>
-          window.dataLayer = window.dataLayer || [];
-          function gtag(){dataLayer.push(arguments);}
-          gtag('js', new Date());
-          gtag('config', GA_MEASUREMENT_ID);
-        </script>
-      </>
-    )}
+    <!-- ANYCMS PATCH: no Google Analytics in the admin. It loaded without
+         consent; public pages ask first (components/common/CookieConsent.astro). -->
     
     <!-- Dark mode script -->
     <script is:inline>

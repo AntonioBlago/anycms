@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import { POSTS_DIR } from './posts-dir';
 import path from 'path';
+import { slugify } from './utils';
 
 export interface Category {
   id: string;
@@ -85,9 +86,9 @@ export async function getCategories(): Promise<Category[]> {
 
     // Convert to Category objects
     const categories = Array.from(categoriesSet).map(cat => ({
-      id: cat.toLowerCase().replace(/\s+/g, '-'),
+      id: slugify(cat),
       name: cat,
-      slug: cat.toLowerCase().replace(/\s+/g, '-')
+      slug: slugify(cat)
     }));
 
     return categories.length > 0 ? categories : [
@@ -135,9 +136,9 @@ export async function getTags(): Promise<Tag[]> {
 
     // Convert to Tag objects
     const tags = Array.from(tagsSet).map(tag => ({
-      id: tag.toLowerCase().replace(/\s+/g, '-'),
+      id: slugify(tag),
       name: tag,
-      slug: tag.toLowerCase().replace(/\s+/g, '-')
+      slug: slugify(tag)
     }));
 
     return tags;

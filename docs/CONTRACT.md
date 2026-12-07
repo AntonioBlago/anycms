@@ -22,7 +22,7 @@ happened*, which is indistinguishable from a broken connector.
 included. Fetching and writing the article again on it only repeats work you
 just did (with Git storage, one more commit and one more build). Subscribe a
 connection to `article.approved` and `article.updated`; if `article.published`
-arrives anyway, acknowledge it and stop.
+arrives anyway, acknowledge it and stop. The Node connector and the WordPress plugin do exactly that; the Flask SDK still fetches `article.published` until a SDK fix, so leave it unsubscribed on Flask connections.
 
 The payload:
 

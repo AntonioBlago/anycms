@@ -26,7 +26,7 @@ $ approve an article       in visibly
 
 | Stack | What you get | Setup |
 |---|---|---|
-| **[WordPress](apps/wordpress)** | One plugin, posts land in your existing site | Upload a PHP file |
+| **[WordPress](apps/wordpress)** | One plugin, posts land in your existing site | [Upload the plugin ZIP](https://github.com/AntonioBlago/anycms/releases) |
 | **[Astro](apps/astro)** | Full SEO blog with admin UI, search, i18n | Deploy |
 | **[Next.js](apps/nextjs)** | App Router blog, server-rendered, no framework CSS | Deploy |
 | **[Flask](apps/flask)** | The same blog in Python, Jinja templates | Deploy |
@@ -90,8 +90,13 @@ see on screen.
 
 **WordPress**, no deployment needed:
 
-1. Copy [`apps/wordpress/ai-automation-connector.php`](apps/wordpress/ai-automation-connector.php)
-   into `wp-content/plugins/ai-automation-connector/`.
+1. Download `ai-automation-connector.zip` from the newest `wordpress-v…`
+   release on [Releases](https://github.com/AntonioBlago/anycms/releases) and
+   upload it under **Plugins > Add New Plugin > Upload Plugin**
+   (*Plugins > Installieren > Plugin hochladen*). No release yet, or your own
+   fork: `sh apps/wordpress/build-zip.sh ai-automation-connector.zip` builds
+   the same ZIP from
+   [`ai-automation-connector.php`](apps/wordpress/ai-automation-connector.php).
 2. Activate it under Plugins.
 3. **Settings > AI Automation**: paste the API key from step 2. The page
    shows the exact webhook URL for step 4; the secret follows there.
@@ -398,14 +403,54 @@ prefix and language as the blueprint; the finished URL is yours, and you report
 it back. So the tags are yours to render. Rules and pitfalls:
 [`docs/CONTRACT.md`](docs/CONTRACT.md).
 
+## Analytics and your privacy policy (Astro)
+
+With `PUBLIC_GA_MEASUREMENT_ID` (or `gaId` in `site-config.json`) the Astro
+starter asks first. A small prompt at the bottom of the page offers **Allow
+statistics** and **Decline**; Google Analytics (gtag.js) is only loaded after
+consent. **Cookie settings** in the footer opens the prompt again at any time,
+and declining deletes the Google Analytics cookies on your domain. Without a
+measurement id there is neither prompt nor script. The admin (`/admin`) loads
+no Google Analytics. The prompt follows the page language in German or
+English; other languages or your own wording go into
+`public/data/i18n/translations.json` as `"<lang>": { "consent": { "title",
+"text", "accept", "decline", "settings" } }`.
+
+Names and storage durations for your privacy policy:
+
+| Name | Kind | Set when | Purpose | Storage duration |
+|---|---|---|---|---|
+| `anycms-consent` | localStorage | the visitor chooses | remembers `granted` or `denied` | until the visitor clears the browser storage |
+| `_ga` | cookie | only after consent, by Google Analytics | distinguishes visitors | 2 years (Google default; Chrome caps cookies at 400 days) |
+| `_ga_<ID>` | cookie | only after consent, by Google Analytics | keeps the session state; `<ID>` is the measurement id without `G-` | 2 years (as above) |
+| `admin-session` | cookie | only on admin login | keeps the admin logged in, technically necessary | 24 hours |
+
+Category, tag and author URLs use one spelling: lowercase, umlauts
+transliterated (`Rückbildung Tipps` becomes `/blog/category/rueckbildung-tipps`),
+no trailing slash. Earlier spellings (with spaces, with umlauts, or with the
+umlauts dropped) and the variant with a trailing slash answer `301` with the
+canonical URL, which is also the one in canonical tags, the sitemap and every
+internal link.
+
+---
+
+## Updating
+
+Connector fixes reach your copy without overwriting your own changes:
+[`docs/UPDATE.md`](docs/UPDATE.md) lists the files you never edit, the update
+per stack and which versions fit Visibly today. What changed:
+[`CHANGELOG.md`](CHANGELOG.md).
+
 ---
 
 ## Tested
 
-Node 22 and Python 3.12, from a fresh clone. The CI
+Node 22, Python 3.10 and 3.12, PHP 8.3, from a fresh clone. The CI
 (`.github/workflows/ci.yml`) runs the same chain on every pull request and on
-`main`, all but the WordPress line. The Astro and Next.js apps import the
-connector and build it themselves (`prebuild`) when its `dist` is missing.
+`main`, the WordPress integration tests on a throwaway WordPress with MySQL
+8.0 (see [apps/wordpress/README.md](apps/wordpress/README.md#tests)). The Astro
+and Next.js apps import the connector and build it themselves (`prebuild`)
+when its `dist` is missing.
 After changing the connector source, rebuild it in its own folder; `prebuild`
 does not rebuild an existing `dist`.
 
@@ -414,7 +459,7 @@ cd packages/ai-automation-connector && npm ci && npm run build && npm test
 cd apps/astro     && npm ci && npm run build && node test/e2e.mjs
 cd apps/nextjs    && npm ci && npm run build && node test/e2e.mjs
 cd apps/flask     && pip install -r requirements.txt && python test_e2e.py && python test_store.py
-cd apps/wordpress && php test_signature.php
+cd apps/wordpress && php test_signature.php && php -d zend.assertions=1 test_media.php
 ```
 
 Against Postgres as well, with a throwaway container:
