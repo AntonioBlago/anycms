@@ -186,7 +186,7 @@ Inspect that provider's current deployment and secret-management mechanism. Give
 
 Run the project's tests and build first. Then verify the deployed endpoint using harmless checks:
 
-1. `GET <webhook-url>` returns the documented method response (commonly `405`), not `404`.
+1. `GET <webhook-url>` returns `405` with `Allow: POST`, not `404`. All four starters (Astro, Next.js, Flask, WordPress) answer this way; `404` means nothing is deployed at that path.
 2. Visibly's signed **Test connection** event returns `200` and `status: ok`.
 3. A deliberately invalid signature returns `401` and does not reach the handler.
 4. With the project key, a read-only Pull API request succeeds. Never include the key in terminal output or screenshots.

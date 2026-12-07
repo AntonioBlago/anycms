@@ -70,18 +70,71 @@ jobs:
           echo "Build bricht wie erwartet ab"
 
   flask:
+    name: flask ${{ matrix.python }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 ist die älteste Version, die der Starter unterstützt; das
+        # Docker-Image nutzt 3.12.
+        python: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Installieren und testen
         working-directory: apps/flask
         run: |
           pip install -r requirements.txt
           python test_e2e.py
           python test_store.py
+
+  # Das Plugin auf echtem WordPress: REST-Route, Posts, KSES, Optionen, Cron
+  # und parallele PHP-Prozesse. Ausgehendes HTTP fängt der Test ab.
+  wordpress:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: wordpress
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mysqli
+          tools: wp-cli
+          # Sonst überspringt PHP die assert()-Aufrufe in test_media.php.
+          ini-values: zend.assertions=1
+      - name: Syntax
+        working-directory: apps/wordpress
+        run: for f in *.php; do php -l "$f"; done
+      - name: Tests ohne WordPress
+        working-directory: apps/wordpress
+        run: |
+          php test_signature.php
+          php test_media.php
+          # Node signiert, PHP prüft dieselben Bytes, auch mit Umlauten.
+          printf '{"event":"article.approved","article_id":1,"title":"Grüße"}' > "$RUNNER_TEMP/koerper.json"
+          sig=$(node -e "const c=require('crypto');process.stdout.write('sha256='+c.createHmac('sha256','whsec_ci').update(require('fs').readFileSync(process.argv[1])).digest('hex'))" "$RUNNER_TEMP/koerper.json")
+          php test_interop.php "$RUNNER_TEMP/koerper.json" "$sig" whsec_ci
+      - name: Wegwerf-WordPress aufsetzen
+        run: |
+          wp core download --path="$RUNNER_TEMP/wp" --quiet
+          wp config create --path="$RUNNER_TEMP/wp" --dbname=wordpress --dbuser=root --dbpass=root --dbhost=127.0.0.1 --extra-php <<'PHP'
+          define('AIAC_TESTING', true);
+          PHP
+          wp core install --path="$RUNNER_TEMP/wp" --url=http://localhost --title=CI --admin_user=ci --admin_password=ci --admin_email=ci@example.org --skip-email
+      - name: Integrationstests
+        run: wp eval-file apps/wordpress/test_wordpress.php --path="$RUNNER_TEMP/wp"
 
   # Genau das, was Railway baut: Image aus der Repo-Wurzel, dann der Container
   # mit Standardwerten. Fängt fehlende Pfade im Dockerfile und tote Container.
@@ -93,11 +146,11 @@ jobs:
       matrix:
         include:
           - app: astro
-            pruefungen: "/=200 /robots.txt=200"
+            pruefungen: "/=200 /robots.txt=200 /api/visibly/webhook=405"
           - app: nextjs
             pruefungen: "/=200 /api/visibly/webhook=405"
           - app: flask
-            pruefungen: "/=200"
+            pruefungen: "/=200 /webhooks/visibly=405"
     steps:
       - uses: actions/checkout@v4
       - name: Image bauen
