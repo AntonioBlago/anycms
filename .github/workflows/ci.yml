@@ -160,7 +160,8 @@ jobs:
           for c in webhook_secret_missing api_key_missing invalid_timestamp; do
             grep -q "\`$c\`" README.md || { echo "Fehlertabelle ohne $c"; fehler=1; }
           done
-          ! grep -nE 'commonly .405' docs/AGENT_CONNECTOR_SETUP.md || fehler=1
+          # Runbook §6 darf 405 auf GET nicht als Deploy-Beleg verlangen (Astro, Flask: 404).
+          ! grep -niE 'commonly[^0-9]{0,3}405|returns? [^.]*405[^.]*not .?404' docs/AGENT_CONNECTOR_SETUP.md || fehler=1
           test -f AGENTS.md && [ "$(wc -l < AGENTS.md)" -le 15 ] || { echo "AGENTS.md fehlt oder hat mehr als 15 Zeilen"; fehler=1; }
           for f in AGENTS.md CLAUDE.md apps/nextjs/README.md apps/flask/README.md; do
             for ziel in $(grep -oE '\]\([^)#]+' "$f" | sed 's/^](//' | grep -vE '^[a-z]+:'); do
