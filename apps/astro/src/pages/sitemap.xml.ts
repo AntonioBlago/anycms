@@ -1,13 +1,14 @@
 import type { APIRoute } from 'astro';
 import { getPublishedBlogPosts } from '../lib/posts';
 import { getCategories } from '../lib/data';
-import { normalizeTagName } from '../lib/utils';
+import { normalizeTagName, slugify } from '../lib/utils';
 import { SITE_CONFIG } from '../data/site-config';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE, getLanguagePrefix } from '../config/languages';
 
 export const GET: APIRoute = async () => {
   const posts = await getPublishedBlogPosts();
-  const categories = await getCategories();
+  // ANYCMS PATCH: one URL per category slug (slugify), like every link.
+  const categories = [...new Set((await getCategories()).map(category => slugify(category.name)))];
 
   // Get unique tags from all posts
   const tags = [...new Set(posts.flatMap(post => post.data.tags))];
@@ -92,13 +93,13 @@ export const GET: APIRoute = async () => {
   ${categories.filter(category => {
     // Only include if category has posts
     const postsInCategory = posts.filter(
-      post => post.data.category.toLowerCase() === category.name.toLowerCase()
+      post => slugify(post.data.category) === category
     );
     return postsInCategory.length > 0;
   }).map(category => {
     // Get most recent post in category for lastmod
     const postsInCategory = posts.filter(
-      post => post.data.category.toLowerCase() === category.name.toLowerCase()
+      post => slugify(post.data.category) === category
     );
     const mostRecentPost = postsInCategory.sort(
       (a, b) => b.data.publishDate.getTime() - a.data.publishDate.getTime()
@@ -107,7 +108,7 @@ export const GET: APIRoute = async () => {
 
     return `
   <url>
-    <loc>${SITE_CONFIG.url}/blog/category/${encodeURIComponent(category.name.toLowerCase())}</loc>
+    <loc>${SITE_CONFIG.url}/blog/category/${category}</loc>
     <lastmod>${lastmod}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
@@ -120,13 +121,13 @@ export const GET: APIRoute = async () => {
     return categories.filter(category => {
       // Only include if category has posts in this language
       const postsInCategory = langPosts.filter(
-        post => post.data.category.toLowerCase() === category.name.toLowerCase()
+        post => slugify(post.data.category) === category
       );
       return postsInCategory.length > 0;
     }).map(category => {
       // Get most recent post in category for lastmod
       const postsInCategory = langPosts.filter(
-        post => post.data.category.toLowerCase() === category.name.toLowerCase()
+        post => slugify(post.data.category) === category
       );
       const mostRecentPost = postsInCategory.sort(
         (a, b) => b.data.publishDate.getTime() - a.data.publishDate.getTime()
@@ -135,7 +136,7 @@ export const GET: APIRoute = async () => {
 
       return `
   <url>
-    <loc>${SITE_CONFIG.url}${prefix}/blog/category/${encodeURIComponent(category.name.toLowerCase())}</loc>
+    <loc>${SITE_CONFIG.url}${prefix}/blog/category/${category}</loc>
     <lastmod>${lastmod}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>

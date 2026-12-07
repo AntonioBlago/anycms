@@ -1,6 +1,6 @@
 ---
 import BaseLayout from '../../../layouts/BaseLayout.astro';
-import { sortPostsByDate, formatDate } from '../../../lib/utils';
+import { sortPostsByDate, formatDate, slugify, slugRedirect } from '../../../lib/utils';
 import { SITE_CONFIG } from '../../../data/site-config';
 import { getCategories } from '../../../lib/data';
 import { getPublishedBlogPosts } from '../../../lib/posts';
@@ -19,8 +19,14 @@ const { category } = Astro.params;
 
 // Get all posts for this category
 const publishedPosts = await getPublishedBlogPosts();
-const allPosts = publishedPosts.filter(post => 
-  post.data.category.toLowerCase() === category?.toLowerCase()
+
+// ANYCMS PATCH: one spelling per category (slugify). Earlier links (spaces,
+// umlauts kept or dropped) answer 301 to it.
+const neuerSlug = slugRedirect(publishedPosts.map(post => post.data.category), category);
+if (neuerSlug) return Astro.redirect(`/blog/category/${neuerSlug}`, 301);
+
+const allPosts = publishedPosts.filter(post =>
+  slugify(post.data.category) === category
 );
 
 const sortedPosts = sortPostsByDate(allPosts);
@@ -31,7 +37,7 @@ const categories = categoriesData.map(cat => cat.name);
 const allBlogPosts = await getPublishedBlogPosts();
 
 // Format category name for display
-const categoryDisplay = categories.find(c => c.toLowerCase() === category?.toLowerCase()) || category;
+const categoryDisplay = categories.find(c => slugify(c) === category) || allPosts[0]?.data.category || category;
 ---
 
 <BaseLayout
@@ -167,10 +173,10 @@ const categoryDisplay = categories.find(c => c.toLowerCase() === category?.toLow
           <div class="space-y-2">
             {categories.map((cat) => {
               const count = allBlogPosts.filter(p => p.data.category === cat).length;
-              const isActive = cat.toLowerCase() === category?.toLowerCase();
+              const isActive = slugify(cat) === category;
               return (
                 <a 
-                  href={`/blog/category/${cat.toLowerCase()}`} 
+                  href={`/blog/category/${slugify(cat)}`}
                   class={`flex items-center justify-between py-2 px-3 border border-border rounded-full transition-colors ${
                     isActive ? 'bg-text text-background' : 'hover:bg-surface'
                   }`}

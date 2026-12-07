@@ -140,7 +140,7 @@ const languagePrefix = getLanguagePrefix(lang);
   noindex={post.data.noindex}
   breadcrumb={[
     { name: 'Blog', url: `${languagePrefix}/blog` },
-    { name: post.data.category, url: `${languagePrefix}/blog/category/${post.data.category.toLowerCase()}` },
+    { name: post.data.category, url: `${languagePrefix}/blog/category/${slugify(post.data.category)}` },
     { name: post.data.title, url: `${languagePrefix}/blog/${post.slug}` }
   ]}
   siteName={SITE_CONFIG.title}
@@ -163,7 +163,7 @@ const languagePrefix = getLanguagePrefix(lang);
         </svg>
       </a>
       <span class="text-text-muted">/</span>
-      <a href={`${languagePrefix}/blog/category/${post.data.category.toLowerCase()}`} class="text-text-muted hover:text-text transition-colors">
+      <a href={`${languagePrefix}/blog/category/${slugify(post.data.category)}`} class="text-text-muted hover:text-text transition-colors">
         {post.data.category}
       </a>
       <span class="text-text-muted">/</span>
@@ -313,7 +313,7 @@ const languagePrefix = getLanguagePrefix(lang);
     "author": {
       "@type": authorInfo ? "Person" : "Organization",
       "name": authorInfo?.name || SITE_CONFIG.title,
-      "url": authorInfo ? `${SITE_CONFIG.url}/author/${post.data.author}` : SITE_CONFIG.url,
+      "url": authorInfo ? `${SITE_CONFIG.url}/author/${slugify(post.data.author)}` : SITE_CONFIG.url,
       ...(authorInfo?.avatar && { "image": authorInfo.avatar })
     },
     "publisher": {

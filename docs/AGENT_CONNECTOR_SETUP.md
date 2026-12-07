@@ -201,6 +201,7 @@ Report, in plain language:
 
 - Hosting provider, deployed URL, and webhook URL.
 - Storage choice and whether it survives redeploy/restart.
+- Astro with `PUBLIC_GA_MEASUREMENT_ID`: Google Analytics loads only after consent in the starter's own prompt. Hand the user the entries for the privacy policy: `anycms-consent` (localStorage, the choice, until the visitor clears the browser storage), `_ga` and `_ga_<ID>` (cookies from Google Analytics, only after consent, 2 years; `<ID>` is the measurement id without `G-`), `admin-session` (cookie, admin login only, 24 hours). Details: [README](../README.md#analytics-and-your-privacy-policy-astro).
 - Build/test results and the exact external checks that passed or failed.
 - Which values were configured, by variable name only. Never include their values.
 - Anything the user still needs to do in Visibly, the host dashboard, or the provider account.
