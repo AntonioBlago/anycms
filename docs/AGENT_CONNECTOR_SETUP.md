@@ -187,7 +187,7 @@ Inspect that provider's current deployment and secret-management mechanism. Give
 Run the project's tests and build first. Then verify the deployed endpoint using harmless checks:
 
 1. `GET <webhook-url>` returns `405` with `Allow: POST`, not `404`. All four starters (Astro, Next.js, Flask, WordPress) answer this way; `404` means nothing is deployed at that path.
-   If a site defines only a `POST` handler for this route (its own implementation), `GET` answers `404`. Then that `404` is the expected picture, not an error; the check from step 3 (unsigned `POST` returns `401`) tells it apart from a missing route, which answers `404` for `POST` as well.
+   The starters in this repo answer `GET` with `405`. If a site defines only a `POST` handler for this route (its own implementation), `GET` answers `404`. Then that `404` is the expected picture, not an error; the check from step 3 (unsigned `POST` returns `401`) tells it apart from a missing route, which answers `404` for `POST` as well.
 2. Visibly's signed test event: **Test connection** in the UI, or `test_cms_connection` through the MCP. All four starters answer `200` with `{"status":"ok","event":"webhook.test"}`. A pass proves URL and secret, not article delivery. On failure, read the status and the `error` field against the [README error table](../README.md#5-test-the-connection-in-visibly).
 3. A deliberately invalid signature returns `401` and does not reach the handler.
 4. With the project key, a read-only Pull API request succeeds. Never include the key in terminal output or screenshots.
