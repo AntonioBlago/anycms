@@ -172,6 +172,12 @@ try {
   });
   assert.equal(boese.status, 401, 'Falsche Signatur wurde nicht abgewiesen');
 
+  // GET im Browser oder per curl: 405 heißt "läuft, aber nur POST", 404 hieße
+  // "nicht deployt" (Runbook §6).
+  const holen = await fetch(`${SITE}/api/visibly/webhook`);
+  assert.equal(holen.status, 405, `GET auf den Webhook ergab ${holen.status}, erwartet 405`);
+  assert.equal(holen.headers.get('allow'), 'POST', 'GET auf den Webhook ohne Allow: POST');
+
   // --- Die Datei muss im Format DIESER Vorlage liegen -----------------------
   let mdx = '';
   for (let i = 0; i < 40; i++) {
