@@ -1,0 +1,36 @@
+# Release des WordPress-Plugins. Nur ein Tag wordpress-v<Version> startet den
+# Lauf: Er baut das Upload-ZIP (Ordner ai-automation-connector/ mit genau der
+# Plugin-Datei) und hängt es an ein GitHub-Release. Der Tag muss zur Version im
+# Plugin-Header passen, sonst bricht build-zip.sh ab, ebenso bei falschem
+# ZIP-Inhalt. Vorher lokal dasselbe:
+#   sh apps/wordpress/build-zip.sh ai-automation-connector.zip <Version>
+name: release-wordpress
+
+on:
+  push:
+    tags: ['wordpress-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax
+        run: php -l apps/wordpress/ai-automation-connector.php
+      - name: ZIP bauen und prüfen
+        run: |
+          sh apps/wordpress/build-zip.sh "$RUNNER_TEMP/ai-automation-connector.zip" "${GITHUB_REF_NAME#wordpress-v}"
+          unzip -l "$RUNNER_TEMP/ai-automation-connector.zip"
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#wordpress-v}"
+          quelle="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/ai-automation-connector.zip" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "WordPress plugin $version" \
+            --notes "Install or update: download ai-automation-connector.zip, then in WordPress **Plugins > Add New Plugin > Upload Plugin**. Changes: [CHANGELOG.md]($quelle/CHANGELOG.md#wordpress). Updating without losing your own changes: [docs/UPDATE.md]($quelle/docs/UPDATE.md)."
