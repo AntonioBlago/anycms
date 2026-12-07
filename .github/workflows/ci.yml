@@ -205,3 +205,32 @@ jobs:
       - name: Keine Upstream-Marke im Astro-Starter
         run: |
           ! git grep -niE 'apatero|astroseoblog|kevingabeci' -- apps/astro ':!apps/astro/NOTICE' ':!apps/astro/UPSTREAM.md' ':!apps/astro/CHANGELOG.md'
+      # Doku und Code laufen sonst still auseinander (Karte 1343). Die Klammern
+      # verhindern, dass die Zeilen sich selbst finden.
+      - name: Doku stimmt mit Code und MCP überein
+        run: |
+          fehler=0
+          for v in $(git grep -ohE 'process\.env\.[A-Z_]+|environ(\.get)?\("[A-Z_]+|environ\["[A-Z_]+' -- apps packages | grep -oE '[A-Z_]{3,}$' | sort -u | grep -vxE 'PORT|HOST|NODE_ENV|TEST_DATABASE_URL'); do
+            grep -q "\`$v\`" README.md || { echo "Variable fehlt in der README-Tabelle: $v"; fehler=1; }
+          done
+          ! git grep -n 'CONTENTPILOT[_]WEBHOOK_SECRET' -- . ':!.env.example' || fehler=1
+          ! git grep -nE 'does not currently create CMS connections|cannot perform this setup|MCP cannot list' -- docs || fehler=1
+          # Die 202-Regel steht genau einmal ausformuliert, README und Runbook verlinken.
+          test "$(git grep -l 'continuation primitive' -- '*.md')" = docs/CONTRACT.md || { echo "202-Regel nicht nur in CONTRACT.md"; fehler=1; }
+          ! git grep -nE 'Never send .202. first|only after a durable queue/job record' -- '*.md' || fehler=1
+          for f in README.md docs/AGENT_CONNECTOR_SETUP.md; do
+            grep -q 'CONTRACT.md#the-202-rule' "$f" || { echo "$f verlinkt die 202-Regel nicht"; fehler=1; }
+          done
+          for c in webhook_secret_missing api_key_missing invalid_timestamp; do
+            grep -q "\`$c\`" README.md || { echo "Fehlertabelle ohne $c"; fehler=1; }
+          done
+          # Runbook §6 nutzt GET 405 mit Allow: POST als Deploy-Pruefung fuer alle vier Starter (siehe Smoke-Test oben).
+          grep -qE 'GET <webhook-url>.{0,12}405.{0,20}Allow: POST' docs/AGENT_CONNECTOR_SETUP.md || { echo "Runbook §6 ohne GET 405"; fehler=1; }
+          ! grep -niE 'Astro and Flask answer .?404|(Astro|Flask)[^.]*answers? .?404 even' docs/AGENT_CONNECTOR_SETUP.md || fehler=1
+          test -f AGENTS.md && [ "$(wc -l < AGENTS.md)" -le 15 ] || { echo "AGENTS.md fehlt oder hat mehr als 15 Zeilen"; fehler=1; }
+          for f in AGENTS.md CLAUDE.md apps/nextjs/README.md apps/flask/README.md; do
+            for ziel in $(grep -oE '\]\([^)#]+' "$f" | sed 's/^](//' | grep -vE '^[a-z]+:'); do
+              test -e "$(dirname "$f")/$ziel" || { echo "$f: toter Link $ziel"; fehler=1; }
+            done
+          done
+          test "$fehler" = 0

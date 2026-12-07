@@ -115,7 +115,6 @@ def main() -> int:
         VISIBLY_WEBHOOK_SECRET=SECRET,
         VISIBLY_API_KEY="lc_test",
         VISIBLY_BASE_URL=f"http://127.0.0.1:{FAKE_PORT}",
-        CONTENTPILOT_WEBHOOK_SECRET=SECRET,  # das SDK liest diesen Namen
         POSTS_PER_PAGE="1",  # damit die Paginierung im Test wirklich blaettert
     )
 

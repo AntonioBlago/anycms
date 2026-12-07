@@ -3,11 +3,10 @@
  *
  * Der Vertrag in einem Satz: **ein Webhook ist ein Signal, kein Auftrag mit
  * Rückgabewert.** Visibly wartet 10 Sekunden auf die Antwort und wiederholt
- * NICHT, wenn sie ausbleibt (der Request war dann schon da). Wer erst antwortet,
- * wenn der Artikel geschrieben ist, wird deshalb mehrfach beliefert und macht
- * dieselbe Arbeit mehrfach.
+ * NICHT, wenn sie ausbleibt (der Request war dann schon da).
  *
- * Deshalb: Signatur prüfen, mit 202 quittieren, danach selbst holen.
+ * Deshalb: Signatur prüfen, mit 202 quittieren, danach selbst holen. Wo diese
+ * Arbeit nach der Antwort laufen darf, regelt docs/CONTRACT.md, "The 202 rule".
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto';

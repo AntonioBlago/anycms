@@ -43,11 +43,17 @@ Powered by [Visibly AI](https://app.visibly-ai.com).
 
 ## Start building
 
-Five steps, top to bottom. The order matters: **do not test the connection
-before your connector is deployed and running** (step 3). Earlier revisions of
-this guide buried that test inside step 1, with a forward reference to an
-installation step that had not happened yet, and that is exactly where users
-got stuck.
+Six steps, top to bottom. The order matters: **deploy first, then create the
+connection, then test it.** The connection needs your public URL, and on
+Railway that URL only exists after the first deploy. Earlier revisions of this
+guide asked for the connection before the deploy, and that is exactly where
+users got stuck.
+
+An agent with the Visibly MCP can do steps 2, 4 and 5 itself
+(`create_contentpilot_key`, `create_cms_connection`, `test_cms_connection`,
+scope `cms:manage`); see
+[`docs/AGENT_CONNECTOR_SETUP.md`](docs/AGENT_CONNECTOR_SETUP.md). The UI way
+below needs no MCP.
 
 ### 1. Choose a plan, create a project
 
@@ -63,42 +69,24 @@ key needs Standard or higher and can reach every project on the account.
 [create a project](https://app.visibly-ai.com/onboarding) for your site if
 you have none yet.
 
-### 2. Create the key and the connection in Visibly
+### 2. Create the Pull API key in Visibly
 
 Open [Content Tools](https://app.visibly-ai.com/tools/content), pick your
 project and click **Content Autopilot**. The page is
 `https://app.visibly-ai.com/tools/content/autopilot/<project-id>`; scroll to
 the card **CMS access** (*CMS-Zugänge*).
 
-1. Under **Contentpilot API key (Pull)** (*Contentpilot-API-Key (Pull)*) click
-   **Create key** (*Key erzeugen*). Copy the key now, it starts with `cp_` and
-   is shown exactly once. It only sees this project, which is what a connector
-   should get. (An account-wide `lc_` key from
-   [Settings > API key & MCP](https://app.visibly-ai.com/settings#api-key)
-   works too, but it sees every project and needs Standard or higher.)
-2. Under **Add new access** (*Neuen Zugang hinterlegen*) create the
-   connection:
-   - **CMS type** (*CMS-Typ*): `Webhook (Pull-CMS)`
-   - **Label** (*Bezeichnung*): any name
-   - **Webhook URL** (*Webhook-URL*): your site plus the path from the table below
-   - **Webhook secret** (*Webhook-Secret*): anything you like, you will paste
-     it again in step 3
-   - **Events**: tick `article.approved` and `article.updated`
-   - **Save access** (*Zugang speichern*)
-
-**Do not click "Test connection" yet.** Nothing answers at that URL until your
-connector is deployed and running in step 3; testing now only produces a 404.
+Under **Contentpilot API key (Pull)** (*Contentpilot-API-Key (Pull)*) click
+**Create key** (*Key erzeugen*). Copy the key now, it starts with `cp_` and is
+shown exactly once; it becomes `VISIBLY_API_KEY` in step 3. It only sees this
+project, which is what a connector should get. (An account-wide `lc_` key from
+[Settings > API key & MCP](https://app.visibly-ai.com/settings#api-key) works
+too, but it sees every project and needs Standard or higher.)
 
 The Visibly UI is currently German; the italic words are the labels you will
 see on screen.
 
-| Stack | Webhook path |
-|---|---|
-| WordPress | `/wp-json/ai-automation/v1/webhook` |
-| Astro, Next.js | `/api/visibly/webhook` |
-| Flask | `/webhooks/visibly` |
-
-### 3. Deploy your connector, with the same secret
+### 3. Deploy your connector
 
 **WordPress**, no deployment needed:
 
@@ -110,8 +98,8 @@ see on screen.
    the same ZIP from
    [`ai-automation-connector.php`](apps/wordpress/ai-automation-connector.php).
 2. Activate it under Plugins.
-3. **Settings > AI Automation**: paste the secret and the API key. The page
-   shows the exact webhook URL to copy back into Visibly.
+3. **Settings > AI Automation**: paste the API key from step 2. The page
+   shows the exact webhook URL for step 4; the secret follows there.
 
 <a href="https://railway.com?referralCode=YKp8kE"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="40"></a>
 <a href="https://railway.com?referralCode=YKp8kE"><img src="https://img.shields.io/badge/Railway-%2420%20free%20credit-6c47ff?logo=railway&logoColor=white&style=for-the-badge&labelColor=0B0D0E" alt="Railway: $20 free credit" height="40"></a>
@@ -120,60 +108,99 @@ see on screen.
 referral link, and signing up through it puts **$20 of Railway credit** on the
 new account, roughly a free month on the Pro tier. Neither button deploys for
 you: four apps live in this repo, and a one-click template covers exactly one.
-Pick yours in step 2:
+Then:
 
 1. New project from this repo.
-2. Set `RAILWAY_DOCKERFILE_PATH` to `apps/<stack>/Dockerfile`.
+2. In the service settings set the config file path (*Config-as-code*) to
+   `apps/<stack>/railway.json`. It selects the Dockerfile and, for Flask, the
+   health check.
 3. **Add a volume mounted at `/data`.** Railway's filesystem is otherwise
-   ephemeral: new container, articles gone.
-4. Set the variables below.
+   ephemeral: new container, articles gone. Leave `ARTICLE_STORE` unset (or
+   `files`); the GitHub store is for Vercel, see
+   [below](#no-disk-at-all-commit-to-github-vercel).
+4. **Generate Domain** (*Settings > Networking*) and set `SITE_URL` to it.
+5. Set `VISIBLY_API_KEY` and whatever else you need from the table below, then
+   deploy. `VISIBLY_WEBHOOK_SECRET` follows in step 4.
 
-| Variable | Required | What it is |
-|---|---|---|
-| `VISIBLY_WEBHOOK_SECRET` | yes | The same secret as in the connection |
-| `VISIBLY_API_KEY` | yes | `lc_…` or project-scoped `cp_…` |
-| `SITE_URL` | yes | Your public base URL |
-| `SITE_NAME` | no | Shown in the header and feeds |
-| `SITE_DESCRIPTION` | no | Shown on the index and in the feed |
-| `CONTENT_DIR` | no | Article directory (Next.js, Flask). Default `/data/content` |
-| `POSTS_DIR` | no | Article directory (Astro). Default `/data/posts` |
-| `POSTS_PER_PAGE` | no | Flask only. Default 10 |
-| `DATABASE_URL` | no | Set it and articles go to Postgres instead of files |
-| `ARTICLE_STORE` | no | `files`, `postgres` or `github`, overrides the line above |
-| `GITHUB_TOKEN` | with `github` | Fine-grained token, only the blog repository, Contents "Read and write" |
-| `GITHUB_REPOSITORY` | with `github` | `owner/repository` |
-| `GITHUB_BRANCH` | no | Branch to commit to. Default `main` |
-| `GITHUB_CONTENT_PATH` | no | Folder inside the repository. Default `content` (Next.js) or `public/data/posts` (Astro); in this monorepo prefix `apps/nextjs/` or `apps/astro/` |
-| `GITHUB_API_URL` | no | Only for GitHub Enterprise. Default `https://api.github.com` |
-| `ARTICLE_TABLE` | no | Postgres table name. Default `anycms_articles` |
-| `VISIBLY_BASE_URL` | no | Only for self-hosted installations |
-| `VISIBLY_PUBLISH_DIRECTLY` | no | Astro only. Not set or `true`: approved articles go live at once. `false`: they are stored as drafts and no URL is reported to Visibly |
-| `VISIBLY_AUTHOR` | no | Astro only. Author id from `public/data/authors/authors.json`. Default `admin` |
-| `ADMIN_EMAIL` | no | Astro only. Login for the admin UI at `/admin`; without it and `ADMIN_PASS` the admin stays locked |
-| `ADMIN_PASS` | no | Astro only. Password for that login |
-| `PUBLIC_GA_MEASUREMENT_ID` | no | Astro only. Google Analytics id (`G-...`), overrides `gaId` in `site-config.json` |
+Next.js on Vercel: see [No disk at all](#no-disk-at-all-commit-to-github-vercel).
 
-Flask also reads `CONTENTPILOT_WEBHOOK_SECRET`, the name its SDK expects. Set
-both to the same value.
+"Applies to" names the stacks that read a variable. WordPress reads none of
+them: it takes its values from **Settings > AI Automation** or from constants
+in `wp-config.php`, which win over the settings page (`AIAC_WEBHOOK_SECRET`,
+`AIAC_API_KEY`, `AIAC_BASE_URL`, and `AIAC_POST_STATUS` for *New posts arrive
+as*: `draft` by default, `pending` or `publish`).
 
-### 4. Test the connection in Visibly
+| Variable | Required | Applies to | What it is |
+|---|---|---|---|
+| `VISIBLY_WEBHOOK_SECRET` | yes | Astro, Next.js, Flask (WP: `AIAC_WEBHOOK_SECRET`) | The same secret as in the connection (step 4) |
+| `VISIBLY_API_KEY` | yes | Astro, Next.js, Flask (WP: `AIAC_API_KEY`) | Project-scoped `cp_…` (step 2) or `lc_…`. Not the agent's MCP key `VISIBLYAI_API_KEY` |
+| `SITE_URL` | yes | Astro, Next.js, Flask | Your public base URL. Without it the starters report a `localhost` URL to Visibly |
+| `SITE_NAME` | no | Astro, Next.js, Flask | Shown in the header and feeds |
+| `SITE_DESCRIPTION` | no | Astro, Next.js, Flask | Shown on the index and in the feed |
+| `CONTENT_DIR` | no | Next.js, Flask | Article directory. Default `/data/content`; locally `./.content` |
+| `POSTS_DIR` | no | Astro | Article directory. Default `public/data/posts`; the Docker image sets `/data/posts` |
+| `POSTS_PER_PAGE` | no | Flask | Default 10 |
+| `DATABASE_URL` | no | Next.js, Flask | Set it and articles go to Postgres instead of files |
+| `ARTICLE_STORE` | no | Next.js, Flask, Astro | `files`, `postgres` or `github`, overrides the line above. Flask: `files` or `postgres` only. Astro: only `github` changes anything |
+| `ARTICLE_TABLE` | no | Next.js, Flask | Postgres table name. Default `anycms_articles` |
+| `GITHUB_TOKEN` | with `github` | Next.js, Astro | Fine-grained token, only the blog repository, Contents "Read and write" |
+| `GITHUB_REPOSITORY` | with `github` | Next.js, Astro | `owner/repository` |
+| `GITHUB_BRANCH` | no | Next.js, Astro | Branch to commit to. Default `main` |
+| `GITHUB_CONTENT_PATH` | no | Next.js, Astro | Folder inside the repository. Default `content` (Next.js) or `public/data/posts` (Astro); in this monorepo prefix `apps/nextjs/` or `apps/astro/` |
+| `GITHUB_API_URL` | no | Next.js, Astro | Only for GitHub Enterprise. Default `https://api.github.com` |
+| `VISIBLY_BASE_URL` | no | Astro, Next.js, Flask (WP: `AIAC_BASE_URL`) | Only for self-hosted installations |
+| `VISIBLY_PUBLISH_DIRECTLY` | no | Astro (WP: `AIAC_POST_STATUS`) | Not set or `true`: approved articles go live at once. `false`: they are stored as drafts and no URL is reported to Visibly |
+| `VISIBLY_AUTHOR` | no | Astro | Author id from `public/data/authors/authors.json`. Default `admin` |
+| `ADMIN_EMAIL` | no | Astro | Login for the admin UI at `/admin`; without it and `ADMIN_PASS` the admin stays locked |
+| `ADMIN_PASS` | no | Astro | Password for that login |
+| `PUBLIC_GA_MEASUREMENT_ID` | no | Astro | Google Analytics id (`G-...`), overrides `gaId` in `site-config.json` |
 
-Once your connector is deployed and answering requests, go back to the
-connection in Visibly and click **Test connection** (*Verbindung testen*).
-Visibly sends a signed `webhook.test` event; green means the URL and the
-secret are both right.
+### 4. Create the connection in Visibly
 
-**If the test fails**, the status code says why:
+Back on the card **CMS access** (*CMS-Zugänge*), under **Add new access**
+(*Neuen Zugang hinterlegen*):
+
+- **CMS type** (*CMS-Typ*): `Webhook (Pull-CMS)`
+- **Label** (*Bezeichnung*): any name
+- **Webhook URL** (*Webhook-URL*): your `SITE_URL` plus the path from the table below
+- **Webhook secret** (*Webhook-Secret*): a long random value from a password
+  manager (or `openssl rand -hex 32`), not the API key
+- **Events**: tick `article.approved` and `article.updated`, nothing else
+- **Save access** (*Zugang speichern*)
+
+Put the same secret into `VISIBLY_WEBHOOK_SECRET` on the host (WordPress: the
+settings page) and deploy again. The secret cannot be shown again after saving;
+if it gets lost, delete the access and create a new one.
+
+| Stack | Webhook path |
+|---|---|
+| WordPress | `/wp-json/ai-automation/v1/webhook` |
+| Astro, Next.js | `/api/visibly/webhook` |
+| Flask | `/webhooks/visibly` |
+
+### 5. Test the connection in Visibly
+
+Once the connector runs with the secret, click **Test connection**
+(*Verbindung testen*) on the access. Visibly sends a signed `webhook.test`
+event; green means the URL and the secret are both right.
+
+**If the test fails**, the status code says why. Where a connector names the
+cause, it is the `error` field of its response:
 
 | Code | Cause | Fix |
 |---|---|---|
-| `404` / `410` | Nothing answers at that URL yet | Confirm the connector from step 3 is deployed and running, and that the path matches the table in step 2 |
+| `404` / `410` | Nothing answers at that URL yet | Confirm the connector from step 3 is deployed and running, and that the path matches the table in step 4 |
 | `301` / `302` / `307` / `308` | The site redirects, often a double slash in the URL or `http` instead of `https` | Fix the URL. **Visibly does not follow redirects**, because the signed event would otherwise reach an address nobody agreed to |
-| `401` | Secret mismatch | Make sure the secret in the Visibly connection and `VISIBLY_WEBHOOK_SECRET` on the connector are identical |
+| `401` `invalid_signature` | Secret mismatch (Flask: `Invalid signature`) | Make sure the secret in the Visibly connection and `VISIBLY_WEBHOOK_SECRET` on the connector are identical, then deploy again |
+| `401` `invalid_timestamp` | WordPress only: by the server's clock the event is more than 5 minutes old or more than 1 minute in the future, so the clock is off | Fix the server time (NTP) |
+| `401` without `error` | Vercel Deployment Protection answers before the connector, typically on preview URLs | Use the production domain, or exempt the route from protection |
 | `403` | The receiver rejects the request, often a firewall or a missing plugin permission | Check the firewall rules or the plugin's permissions |
-| `5xx` | The connector's own server errored | Check the connector's logs |
+| `500` `webhook_secret_missing` | `VISIBLY_WEBHOOK_SECRET` (WordPress: the secret on the settings page) is not set on the running deployment (Flask: `Webhook not configured`) | Set it and deploy again; a running deployment does not pick up new variables |
+| `500` `api_key_missing` | `VISIBLY_API_KEY` (WordPress: the API key) is not set (Flask: `API key not configured`) | Set it and deploy again |
+| `503` `queue_busy` / `queue_failed` / `queue_state_failed` | WordPress only: the same delivery is still being queued, or WP-Cron could not schedule it | Usually transient, Visibly retries a `503`. If it persists, check that WP-Cron runs |
+| other `5xx` | The connector's own server errored | Check the connector's logs |
 
-### 5. Approve an article in Visibly
+### 6. Approve an article in Visibly
 
 It shows up on your site within seconds, in the right category, in the sitemap,
 in the feed, and findable through search.
@@ -204,14 +231,16 @@ Visibly: article approved
 
 **Step 2 is the one everybody gets wrong.** Visibly waits 10 seconds for your
 response and does **not** retry when it times out, because the request already
-reached you. If you answer only after the article is written, you get delivered
-to repeatedly, doing the same work every time. For a CMS that translates
-incoming articles, that is the same bill several times over.
+reached you. Slow work before the answer turns the delivery into "outcome
+unknown", and every retry (after a `5xx` or `429`) starts the same work again.
+For a CMS that translates incoming articles, that is the same bill several
+times over.
 
 This is not hypothetical. Measured in production on 2026-09-14: three delivery
 attempts for one article turned into three LLM translation runs. Every
-connector here acknowledges first and works afterwards, with a lock so a
-repeated delivery is skipped instead of processed twice.
+connector here acknowledges first and works afterwards. Where that work may run
+on your host is defined once, in
+[the 202 rule of the contract](docs/CONTRACT.md#the-202-rule).
 
 **Step 5 is what makes updates possible.** Until you report the URL back,
 Visibly cannot target that post for later edits.
@@ -315,8 +344,9 @@ already has, because that is what WordPress is.
 
 **Astro uses files only.** Its template reads MDX from disk for search, RSS and
 the admin UI; pointing that at Postgres would mean rewriting the template
-rather than configuring it. `ARTICLE_STORE=github` works for Astro on Railway:
-the MDX is committed to `public/data/posts` (set `GITHUB_CONTENT_PATH`, e.g.
+rather than configuring it. If you want the articles in Git as well,
+`ARTICLE_STORE=github` also works for Astro on Railway, at the cost of one
+redeploy per article: the MDX is committed to `public/data/posts` (set `GITHUB_CONTENT_PATH`, e.g.
 `apps/astro/public/data/posts` in a copy of this monorepo) and also written to
 `POSTS_DIR`, so the post is visible at once and survives the redeploy the
 commit triggers (the start command copies `public/data/posts` into
