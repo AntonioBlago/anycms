@@ -233,7 +233,10 @@ export async function handleWebhook(
     return { status: 200, body: { status: 'ok', event } };
   }
 
-  if (!articleId || !['article.approved', 'article.updated', 'article.published'].includes(event)) {
+  // Nur diese beiden bringen neuen Inhalt. article.published folgt auf jede
+  // eigene Bestätigung; erneut abzurufen hieße, denselben Artikel noch einmal
+  // zu schreiben und noch einmal zu bestätigen.
+  if (!articleId || !['article.approved', 'article.updated'].includes(event)) {
     // Unbekannte Ereignisse werden freundlich quittiert: ein Fehler würde den
     // Sender zu Wiederholungen verleiten, die nie etwas ändern.
     return { status: 200, body: { status: 'ignored', event } };
