@@ -78,6 +78,11 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Astro: fonts are served from the starter itself (`public/fonts`, Bebas Neue and
+  Inter as woff2 in the subsets latin and latin-ext, SIL Open Font License in
+  `public/fonts/OFL.txt`). Before, every page load sent the visitor's IP
+  address to Google Fonts before any consent. Same font names, same look; no
+  new dependency. The Next.js and Flask starters never loaded a font CDN.
 - Astro: Google Analytics loads only after consent in a small prompt of its
   own (statistics yes or no, choice in localStorage, "Cookie settings" in the
   footer withdraws and deletes `_ga` and `_ga_<ID>`); without a measurement id

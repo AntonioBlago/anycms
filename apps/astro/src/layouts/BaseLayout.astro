@@ -87,14 +87,9 @@ const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
     <!-- ANYCMS PATCH: Google Analytics (gaId or PUBLIC_GA_MEASUREMENT_ID) loads
          only after consent, see CookieConsent at the end of <body>. -->
 
-    <!-- Google Fonts - non-render-blocking -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Load fonts async to prevent render blocking -->
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'" />
-    <noscript>
-      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&display=swap" />
-    </noscript>
+    <!-- Fonts are self-hosted (public/fonts, @font-face in assets/styles/fonts.css).
+         Preload the body font; no request goes to a font CDN. -->
+    <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
 
     <SEOHead
       title={title}

@@ -569,11 +569,83 @@ async function urlsUndEinwilligung(PORT) {
     assert.match(deutsch, /bis zu 2 Jahre gespeichert/, 'Deutsche Abfrage nennt die Speicherdauer nicht');
     pruefeEinwilligung(deutsch);
 
+    // --- Karte 1408: Schriften vom eigenen Server (Startseite, Beitrag, Kategorie) ---
+    const startHtml = (await holen('/')).text;
+    await test_k1_k3_schriftenLokal(SITE, {
+      '/': startHtml,
+      '/blog/rueckbildung-1': seiten['/blog/rueckbildung-1'],
+      '/blog/category/rueckbildung-tipps': seiten['/blog/category/rueckbildung-tipps'],
+    }, holen);
+
     console.log('E2E URLs und Einwilligung bestanden: Slugs mit ae/oe/ue/ss in Routen, Links, JSON-LD und Sitemap, 301 von alten Schreibweisen und vom Schrägstrich am Ende, gtag.js erst nach Zustimmung und genau einmal, Widerruf löscht _ga und _ga_<ID>');
   } finally {
     server?.kill();
     if (postsDir) await rm(postsDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * K1 bis K3 (Karte 1408): Schriften kommen vom eigenen Server. Keine Seite und
+ * kein ausgeliefertes Stylesheet nennt Google Fonts, alle link-href und
+ * script-src der Seiten zeigen auf die eigene Herkunft, und das Stylesheet
+ * deklariert 'Bebas Neue' und 'Inter' mit woff2 unter /fonts/, die der Server
+ * wirklich ausliefert.
+ */
+async function test_k1_k3_schriftenLokal(SITE, seiten, holen) {
+  const FREMD_SCHRIFT = /fonts\.googleapis\.com|fonts\.gstatic\.com/i;
+  const eigen = (url) => {
+    if (url.startsWith('//')) return false;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) return true; // relativ
+    return new URL(url).origin === new URL(SITE).origin;
+  };
+  const stylesheets = new Set();
+  for (const [pfad, html] of Object.entries(seiten)) {
+    // k1: keine Google-Schriftquelle in Startseite, Beitrag, Kategorie
+    assert.doesNotMatch(html, FREMD_SCHRIFT, `k1: ${pfad} nennt Google Fonts`);
+    // k3: kein media=print/onload-Trick, auch nicht im noscript-Fallback
+    assert.doesNotMatch(html, /media="print"[^>]*onload|onload="this\.media/i, `k3: ${pfad} lädt ein Stylesheet per media=print/onload`);
+    // k3: alle link-href und script-src nur eigene Herkunft (gtag steckt als Text im
+    // Einwilligungs-Skript und wird erst nach Zustimmung zu einem Tag)
+    const ziele = [...html.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["']/gi)].map((m) => ['link href', m[1]])
+      .concat([...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)].map((m) => ['script src', m[1]]));
+    for (const [art, url] of ziele) {
+      // canonical und alternate nennen die eigene Seite oder SITE_URL
+      assert.ok(eigen(url), `k3: ${pfad} hat ${art} ${url} mit fremder Herkunft`);
+    }
+    for (const m of html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*\bhref=["']([^"']+)["']/gi)) stylesheets.add(m[1]);
+  }
+  // Astro legt kleine Stylesheets inline in <style> ab, größere als Datei.
+  let css = Object.values(seiten).flatMap((h) => [...h.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1])).join('\n');
+  assert.ok(stylesheets.size > 0 || css.includes('@font-face'), 'k1: weder Stylesheet noch Inline-CSS gefunden, Prüfung wäre leer');
+  for (const href of stylesheets) {
+    const r = await fetch(new URL(href, SITE));
+    assert.equal(r.status, 200, `k1: Stylesheet ${href} ergab ${r.status}`);
+    css += await r.text();
+  }
+  assert.doesNotMatch(css, FREMD_SCHRIFT, 'k1: Stylesheet nennt Google Fonts');
+  // k2: font-family-Namen unverändert, @font-face verweist auf /fonts/*.woff2
+  const faces = [...css.matchAll(/@font-face\s*\{[^}]*\}/g)].map((m) => m[0]);
+  for (const name of ['Bebas Neue', 'Inter']) {
+    const eigene = faces.filter((f) => f.includes(`font-family:${name}`) || f.includes(`font-family: ${name}`) || f.includes(`font-family:"${name}"`) || f.includes(`font-family:'${name}'`));
+    assert.ok(eigene.length >= 2, `k2: @font-face für ${name} fehlt (latin und latin-ext erwartet), gefunden ${eigene.length}`);
+    for (const f of eigene) {
+      assert.match(f, /url\(["']?\/fonts\/[a-z-]+\.woff2["']?\)/, `k2: ${name} verweist nicht auf /fonts/*.woff2`);
+      assert.match(f, /font-display:\s*swap/, `k2: ${name} ohne font-display: swap`);
+      assert.match(f, /unicode-range/, `k2: ${name} ohne unicode-range`);
+    }
+  }
+  const dateien = [...new Set([...css.matchAll(/url\(["']?(\/fonts\/[^)"']+\.woff2)["']?\)/g)].map((m) => m[1]))];
+  assert.equal(dateien.length, 4, `k2: ${dateien.length} Schriftdateien statt 4: ${dateien}`);
+  for (const datei of dateien) {
+    const r = await fetch(`${SITE}${datei}`);
+    const bytes = Buffer.from(await r.arrayBuffer());
+    assert.equal(r.status, 200, `k2: ${datei} ergab ${r.status}`);
+    assert.equal(bytes.subarray(0, 4).toString('latin1'), 'wOF2', `k2: ${datei} ist keine woff2-Datei`);
+  }
+  // Lizenztext liegt daneben
+  const lizenz = await holen('/fonts/OFL.txt');
+  assert.equal(lizenz.status, 200, 'k2: /fonts/OFL.txt fehlt');
+  assert.match(lizenz.text, /SIL OPEN FONT LICENSE Version 1\.1/i, 'k2: Lizenztext ist nicht die OFL 1.1');
 }
 
 /**
