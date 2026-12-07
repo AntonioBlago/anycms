@@ -26,7 +26,7 @@ $ approve an article       in visibly
 
 | Stack | What you get | Setup |
 |---|---|---|
-| **[WordPress](apps/wordpress)** | One plugin, posts land in your existing site | Upload a PHP file |
+| **[WordPress](apps/wordpress)** | One plugin, posts land in your existing site | [Upload the plugin ZIP](https://github.com/AntonioBlago/anycms/releases) |
 | **[Astro](apps/astro)** | Full SEO blog with admin UI, search, i18n | Deploy |
 | **[Next.js](apps/nextjs)** | App Router blog, server-rendered, no framework CSS | Deploy |
 | **[Flask](apps/flask)** | The same blog in Python, Jinja templates | Deploy |
@@ -102,8 +102,13 @@ see on screen.
 
 **WordPress**, no deployment needed:
 
-1. Copy [`apps/wordpress/ai-automation-connector.php`](apps/wordpress/ai-automation-connector.php)
-   into `wp-content/plugins/ai-automation-connector/`.
+1. Download `ai-automation-connector.zip` from the newest `wordpress-v…`
+   release on [Releases](https://github.com/AntonioBlago/anycms/releases) and
+   upload it under **Plugins > Add New Plugin > Upload Plugin**
+   (*Plugins > Installieren > Plugin hochladen*). No release yet, or your own
+   fork: `sh apps/wordpress/build-zip.sh ai-automation-connector.zip` builds
+   the same ZIP from
+   [`ai-automation-connector.php`](apps/wordpress/ai-automation-connector.php).
 2. Activate it under Plugins.
 3. **Settings > AI Automation**: paste the secret and the API key. The page
    shows the exact webhook URL to copy back into Visibly.
@@ -367,6 +372,15 @@ endpoint. Two ways to go multilingual:
 prefix and language as the blueprint; the finished URL is yours, and you report
 it back. So the tags are yours to render. Rules and pitfalls:
 [`docs/CONTRACT.md`](docs/CONTRACT.md).
+
+---
+
+## Updating
+
+Connector fixes reach your copy without overwriting your own changes:
+[`docs/UPDATE.md`](docs/UPDATE.md) lists the files you never edit, the update
+per stack and which versions fit Visibly today. What changed:
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
