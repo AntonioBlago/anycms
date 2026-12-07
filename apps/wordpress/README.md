@@ -1,6 +1,6 @@
 # AI Automation Connector for WordPress
 
-## Install / update to 1.1.0
+## Install / update to 1.1.1
 
 Replace `wp-content/plugins/ai-automation-connector/ai-automation-connector.php`
 with this directory's `ai-automation-connector.php`. This is the only runtime
@@ -20,6 +20,14 @@ account key can access articles from multiple projects. In Visibly, create the
 connection and copy the webhook URL here first; only click "Test connection"
 in Visibly once this plugin is installed, activated and configured, and
 answering requests, otherwise the test fails with a 404.
+
+### Changes in 1.1.1
+
+- Visibly's **Test connection** (`webhook.test`) is answered with `200` and
+  `{"status":"ok","event":"webhook.test"}` instead of `202 ignored`, like the
+  other starters. Nothing is fetched or imported.
+- `GET` on the webhook route answers `405` with `Allow: POST` instead of
+  `404 rest_no_route`, so a browser check no longer reads as "not installed".
 
 ### Changes in 1.1.0
 
@@ -69,10 +77,11 @@ depends on the site's cron setup.
 
 ## Tests
 
-Pure signature checks, without WordPress:
+Pure checks without WordPress (signature, image URL rewriting):
 
 ```sh
 php test_signature.php
+php -d zend.assertions=1 test_media.php
 ```
 
 Integration tests use real WordPress REST requests, posts, HTML filtering,
@@ -88,7 +97,9 @@ wp eval-file /path/to/apps/wordpress/test_wordpress.php
 ```
 
 `test_worker.php` is the child process used by the concurrency test. The CLI
-PHP configuration must allow `proc_open`.
+PHP configuration must allow `proc_open`. The CI (`wordpress` job in
+`.github/workflows/ci.yml`) runs all of this on every pull request against the
+latest WordPress, PHP 8.3 and MySQL 8.0.
 
 Validated with WordPress 7.1, PHP 8.3.33 and MySQL 8.0: 8 signature checks and
 31 integration tests pass. This does not test the configuration of a live site.
