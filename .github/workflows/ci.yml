@@ -213,7 +213,7 @@ jobs:
           for v in $(git grep -ohE 'process\.env\.[A-Z_]+|environ(\.get)?\("[A-Z_]+|environ\["[A-Z_]+' -- apps packages | grep -oE '[A-Z_]{3,}$' | sort -u | grep -vxE 'PORT|HOST|NODE_ENV|TEST_DATABASE_URL'); do
             grep -q "\`$v\`" README.md || { echo "Variable fehlt in der README-Tabelle: $v"; fehler=1; }
           done
-          ! git grep -n 'CONTENTPILOT[_]WEBHOOK_SECRET' -- . ':!.env.example' || fehler=1
+          ! git grep -n 'CONTENTPILOT[_]WEBHOOK_SECRET' || fehler=1
           ! git grep -nE 'does not currently create CMS connections|cannot perform this setup|MCP cannot list' -- docs || fehler=1
           # Die 202-Regel steht genau einmal ausformuliert, README und Runbook verlinken.
           test "$(git grep -l 'continuation primitive' -- '*.md')" = docs/CONTRACT.md || { echo "202-Regel nicht nur in CONTRACT.md"; fehler=1; }
