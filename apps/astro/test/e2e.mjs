@@ -1442,6 +1442,237 @@ async function pruefeCspMeilenstein1(SITE, lauf, { adminKeks, bedienung = false,
   return seiten;
 }
 
+// --- Karte 1492: Cache-Header einwilligungsabhängiger Seiten, frame-ancestors ---
+
+/** K1.2: Pfade, deren HTML und CSP mit Mess-ID vom Cookie anycms-consent abhängen. */
+const K1492_ABHAENGIG = ['/', '/blog', '/blog/rueckbildung-1', '/about', '/de/blog/category/rueckbildung-tipps', '/404'];
+/** K1.3: Beitragsseiten in Sprachen ohne Einwilligungstexte (#1382 K3.11). */
+const K1492_OHNE_TEXTE = ['/fr/blog/rueckbildung-fr', '/he/blog/rueckbildung-he'];
+const K1492_KEKSE = [null, 'granted', 'denied'];
+
+/** Abruf ohne Weiterleitung, mit optionalem Cookie-Header. */
+async function k1492Abruf(SITE, pfad, cookie) {
+  const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: cookie ? { Cookie: cookie } : {} });
+  await antwort.arrayBuffer();
+  return antwort;
+}
+
+/** Kopf als Liste (durch Komma getrennt, getrimmt, klein geschrieben). */
+function kopfEintraege(wert) {
+  return (wert ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+}
+
+/** Cookie-Header aus Admin-Sitzung und Einwilligung. */
+function k1492Keks(adminKeks, zustimmung) {
+  return [adminKeks, zustimmung ? `anycms-consent=${zustimmung}` : null].filter(Boolean).join('; ') || null;
+}
+
+/** K1.2: Befunde für eine einwilligungsabhängige Antwort. */
+function cacheAbhaengigBefunde(antwort) {
+  const befunde = [];
+  const cc = kopfEintraege(antwort.headers.get('cache-control'));
+  if (!cc.includes('private')) befunde.push(`Cache-Control ohne private: ${antwort.headers.get('cache-control')}`);
+  if (cc.includes('public') || cc.some((a) => a.startsWith('s-maxage'))) befunde.push(`Cache-Control mit public oder s-maxage: ${antwort.headers.get('cache-control')}`);
+  const cookie = kopfEintraege(antwort.headers.get('vary')).filter((e) => e === 'cookie').length;
+  if (cookie !== 1) befunde.push(`Vary nennt Cookie ${cookie}-mal: ${antwort.headers.get('vary')}`);
+  return befunde;
+}
+
+/** K1.3/K1.5: Befunde für eine Antwort, die cachebar bleiben soll. */
+function cacheUnabhaengigBefunde(antwort) {
+  const befunde = [];
+  if (kopfEintraege(antwort.headers.get('cache-control')).includes('private')) befunde.push(`Cache-Control mit private: ${antwort.headers.get('cache-control')}`);
+  if (kopfEintraege(antwort.headers.get('vary')).includes('cookie')) befunde.push(`Vary mit Cookie: ${antwort.headers.get('vary')}`);
+  return befunde;
+}
+
+/** Cache-Control und Vary einer Antwort, zum Vergleich mit und ohne Cookie. */
+function cacheKoepfe(antwort) {
+  return { cacheControl: antwort.headers.get('cache-control'), vary: antwort.headers.get('vary') };
+}
+
+/** K1.2: abhängige Seiten ohne Cookie, mit granted und mit denied nie im gemeinsamen Cache. */
+async function test_k1_2_cacheAbhaengig(SITE) {
+  for (const pfad of K1492_ABHAENGIG) {
+    for (const keks of K1492_KEKSE) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      const fall = `k1.2: ${pfad}, Cookie ${keks ?? 'keins'}`;
+      cspKopf(antwort, fall);
+      assert.deepEqual(cacheAbhaengigBefunde(antwort), [], fall);
+    }
+  }
+}
+
+/**
+ * K1.3: Seiten ohne Abhängigkeit bleiben cachebar: kein private, kein
+ * Vary: Cookie, mit und ohne anycms-consent=granted gleich. `adminKeks` geht
+ * bei jedem Abruf mit (Admin-Seiten mit Sitzung).
+ */
+async function test_k1_3_cacheUnabhaengig(SITE, lauf, pfade, adminKeks = null) {
+  for (const pfad of pfade) {
+    const ohne = await k1492Abruf(SITE, pfad, k1492Keks(adminKeks, null));
+    const mit = await k1492Abruf(SITE, pfad, k1492Keks(adminKeks, 'granted'));
+    const fall = `k1.3: ${lauf} ${pfad} (Status ${ohne.status})`;
+    assert.deepEqual(cacheUnabhaengigBefunde(ohne), [], `${fall} ohne Cookie`);
+    assert.deepEqual(cacheUnabhaengigBefunde(mit), [], `${fall} mit Cookie granted`);
+    assert.deepEqual(cacheKoepfe(mit), cacheKoepfe(ohne), `${fall}: Cache-Header hängen vom Cookie ab`);
+  }
+}
+
+/**
+ * K1.4: cacheKopfPrivat führt zusammen statt zu überschreiben (Quelle im
+ * Kindprozess, wie slugify in K2.7).
+ */
+function test_k1_4_cacheKopfPrivat() {
+  const faelle = [
+    [[null, null], { cacheControl: 'private', vary: 'Cookie' }],
+    [['public, max-age=60, no-store', 'Accept-Encoding'], { cacheControl: 'private, max-age=60, no-store', vary: 'Accept-Encoding, Cookie' }],
+    [['public, s-maxage=600, proxy-revalidate, no-cache', '*'], { cacheControl: 'private, no-cache', vary: '*' }],
+    [['private, max-age=60', 'Accept-Encoding, cookie'], { cacheControl: 'private, max-age=60', vary: 'Accept-Encoding, cookie' }],
+    [['max-age=3600', 'Origin'], { cacheControl: 'private, max-age=3600', vary: 'Origin, Cookie' }],
+  ];
+  const ergebnis = JSON.parse(tsAufruf(`import { cacheKopfPrivat } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify(${JSON.stringify(faelle.map(([e]) => e))}.map(([c, v]) => cacheKopfPrivat(c, v))));`));
+  for (const [i, [eingabe, erwartet]] of faelle.entries()) {
+    assert.deepEqual(ergebnis[i], erwartet, `k1.4: cacheKopfPrivat(${JSON.stringify(eingabe)})`);
+    // K1.7: nie no-store oder max-age=0 dazu, wenn die Eingabe keines trägt.
+    const ein = kopfEintraege(eingabe[0]);
+    for (const zusatz of ['no-store', 'max-age=0']) {
+      if (!ein.includes(zusatz)) assert.ok(!kopfEintraege(ergebnis[i].cacheControl).includes(zusatz), `k1.7: cacheKopfPrivat ergänzt ${zusatz}`);
+    }
+  }
+}
+
+/** K1.5: Antworten ohne HTML (Datei, Asset, Sitemap, RSS) bleiben unverändert cachebar. */
+async function test_k1_5_cacheGegenprobe(SITE) {
+  const start = await (await fetch(`${SITE}/`)).text();
+  const asset = start.match(/\s(?:src|href)="(\/_astro\/[^"]+)"/)?.[1];
+  assert.ok(asset, 'k1.5: / bindet kein /_astro/-Asset ein, Gegenprobe wäre leer');
+  for (const pfad of ['/favicon.svg', asset, '/sitemap.xml', '/rss.xml']) {
+    const ohne = await k1492Abruf(SITE, pfad, null);
+    const mit = await k1492Abruf(SITE, pfad, 'anycms-consent=granted');
+    assert.equal(ohne.status, 200, `k1.5: ${pfad} ergab ${ohne.status}`);
+    assert.deepEqual(cacheUnabhaengigBefunde(ohne), [], `k1.5: ${pfad} ohne Cookie`);
+    assert.deepEqual(cacheUnabhaengigBefunde(mit), [], `k1.5: ${pfad} mit Cookie granted`);
+    assert.deepEqual(cacheKoepfe(mit), cacheKoepfe(ohne), `k1.5: ${pfad}: Cache-Header hängen vom Cookie ab`);
+  }
+  const sitemap = await k1492Abruf(SITE, '/sitemap.xml', 'anycms-consent=granted');
+  assert.ok(kopfEintraege(sitemap.headers.get('cache-control')).includes('max-age=3600'), `k1.5: /sitemap.xml ohne max-age=3600: ${sitemap.headers.get('cache-control')}`);
+}
+
+/**
+ * K1.6: /gibt-es-nicht folgt derselben Regel (mit CSP wie K1.2 bzw. K1.3,
+ * ohne CSP unverändert), die Weiterleitung von /admin/posts ohne Sitzung
+ * bleibt unverändert.
+ */
+async function test_k1_6_cacheUnbekannterPfad(SITE, lauf, abhaengig) {
+  const antworten = [];
+  for (const keks of K1492_KEKSE) {
+    const antwort = await k1492Abruf(SITE, '/gibt-es-nicht', k1492Keks(null, keks));
+    const fall = `k1.6: ${lauf} /gibt-es-nicht, Cookie ${keks ?? 'keins'}`;
+    assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status}`);
+    const mitCsp = antwort.headers.get('content-security-policy') !== null;
+    assert.deepEqual(mitCsp && abhaengig ? cacheAbhaengigBefunde(antwort) : cacheUnabhaengigBefunde(antwort), [], fall);
+    antworten.push(antwort);
+  }
+  if (!abhaengig) assert.deepEqual(cacheKoepfe(antworten[1]), cacheKoepfe(antworten[0]), `k1.6: ${lauf} /gibt-es-nicht: Cache-Header hängen vom Cookie ab`);
+  const weiter = [];
+  for (const keks of [null, 'granted']) {
+    const antwort = await k1492Abruf(SITE, '/admin/posts', k1492Keks(null, keks));
+    assert.equal(antwort.status, 302, `k1.6: ${lauf} /admin/posts ohne Sitzung ergab ${antwort.status}`);
+    assert.equal(antwort.headers.get('location'), '/admin/login', `k1.6: ${lauf} /admin/posts leitet auf ${antwort.headers.get('location')}`);
+    assert.deepEqual(cacheUnabhaengigBefunde(antwort), [], `k1.6: ${lauf} Weiterleitung /admin/posts, Cookie ${keks ?? 'keins'}`);
+    weiter.push(antwort);
+  }
+  assert.deepEqual(cacheKoepfe(weiter[1]), cacheKoepfe(weiter[0]), `k1.6: ${lauf} Weiterleitung /admin/posts hängt vom Cookie ab`);
+}
+
+/** K1.7: kein no-store und kein max-age=0 auf den abhängigen Seiten (bfcache, #1430 K5.3). */
+async function test_k1_7_keinNoStore(SITE) {
+  for (const pfad of K1492_ABHAENGIG) {
+    for (const keks of K1492_KEKSE) {
+      const cc = kopfEintraege((await k1492Abruf(SITE, pfad, k1492Keks(null, keks))).headers.get('cache-control'));
+      assert.ok(!cc.includes('no-store') && !cc.includes('max-age=0'), `k1.7: ${pfad}, Cookie ${keks ?? 'keins'}: Cache-Control ${cc.join(', ')}`);
+    }
+  }
+}
+
+/** K2.2: img-src bleibt auch mit Einwilligung ungesetzt (Bilder in Beiträgen). */
+async function test_k2_2_ohneImgSrc(SITE) {
+  for (const pfad of ['/', '/blog/rueckbildung-1']) {
+    for (const keks of K1492_KEKSE) {
+      const kopf = cspKopf(await k1492Abruf(SITE, pfad, k1492Keks(null, keks)), `k2.2 ${pfad}`);
+      assert.ok(!richtlinie(kopf).direktiven.has('img-src'), `k2.2: ${pfad}, Cookie ${keks ?? 'keins'}: img-src gesetzt: ${kopf}`);
+    }
+  }
+}
+
+/**
+ * K3.1–K3.3: Befunde zu frame-ancestors. Genau eine Direktive mit genau einem
+ * Wert: 'none' unter /admin, sonst 'self'.
+ */
+function pruefeFrameAncestors(kopf, { admin = false } = {}) {
+  const befunde = [];
+  const anzahl = kopf.split(';').filter((teil) => teil.trim().split(/\s+/)[0]?.toLowerCase() === 'frame-ancestors').length;
+  if (anzahl === 0) return ['frame-ancestors fehlt'];
+  if (anzahl > 1) befunde.push(`frame-ancestors ${anzahl}-mal`);
+  const quellen = richtlinie(kopf).direktiven.get('frame-ancestors');
+  const erwartet = admin ? "'none'" : "'self'";
+  if (quellen.length !== 1 || quellen[0] !== erwartet) befunde.push(`frame-ancestors ist "${quellen.join(' ')}", erwartet ${erwartet}`);
+  return befunde;
+}
+
+/** K3.3 Selbsttest: falsche Werte fallen auf, die richtigen nicht. */
+function selbsttest_k3_3_frameAncestors() {
+  const basis = strengeTestRichtlinie();
+  assert.deepEqual(pruefeFrameAncestors(`${basis}; frame-ancestors 'self'`), [], "k3.3: Selbsttest meldet 'self' öffentlich");
+  assert.deepEqual(pruefeFrameAncestors(`${basis}; frame-ancestors 'none'`, { admin: true }), [], "k3.3: Selbsttest meldet 'none' unter Admin");
+  for (const [fall, kopf, admin] of [
+    ['frame-ancestors *', `${basis}; frame-ancestors *`, false],
+    ['frame-ancestors https:', `${basis}; frame-ancestors https:`, false],
+    ['fehlende Direktive', basis, false],
+    ['doppelte Direktive', `${basis}; frame-ancestors 'self'; frame-ancestors 'self'`, false],
+    ["'self' auf einem Admin-Pfad", `${basis}; frame-ancestors 'self'`, true],
+    ["'self' 'none' unter Admin", `${basis}; frame-ancestors 'self' 'none'`, true],
+  ]) {
+    assert.equal(pruefeFrameAncestors(kopf, { admin }).length, 1, `k3.3: Selbsttest meldet ${fall} nicht genau einmal`);
+  }
+}
+
+/** K3.1: öffentliche Seiten tragen genau frame-ancestors 'self', bei jedem Cookie-Stand. */
+async function test_k3_1_frameAncestors(SITE, lauf) {
+  selbsttest_k3_3_frameAncestors();
+  const pfade = [...CSP_PFADE.filter((p) => p !== '/admin/login'), '/gibt-es-nicht'];
+  let geprueft = 0;
+  for (const pfad of pfade) {
+    for (const keks of K1492_KEKSE) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      const kopf = antwort.headers.get('content-security-policy');
+      const fall = `k3.1: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      // Ohne Beiträge antworten Beitragsseiten 404 ohne Body und ohne CSP (#1430).
+      if (!kopf) { assert.equal(antwort.status, 404, `${fall}: Status ${antwort.status} ohne CSP`); continue; }
+      assert.deepEqual(pruefeFrameAncestors(kopf), [], `${fall}: ${kopf}`);
+      geprueft++;
+    }
+  }
+  assert.ok(geprueft >= 5 * K1492_KEKSE.length, `k3.1: ${lauf}: nur ${geprueft} Antworten mit CSP geprüft`);
+}
+
+/** K3.2: /admin/login und Admin-Seiten mit Sitzung tragen genau frame-ancestors 'none'. */
+async function test_k3_2_frameAncestorsAdmin(SITE, lauf, adminKeks = null) {
+  const faelle = [['/admin/login', null]];
+  if (adminKeks) for (const pfad of ['/admin', '/admin/posts', '/admin/new', '/admin/settings']) faelle.push([pfad, adminKeks]);
+  for (const [pfad, sitzung] of faelle) {
+    for (const keks of K1492_KEKSE) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(sitzung, keks));
+      const fall = `k3.2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+      const kopf = cspKopf(antwort, fall);
+      assert.deepEqual(pruefeFrameAncestors(kopf, { admin: true }), [], `${fall}: ${kopf}`);
+    }
+  }
+}
+
 // --- Karte 1430, Meilenstein 3: Admin ohne Inline-Handler --------------------
 
 /** K3.4: Titel und Autorname, die aus einem Attribut oder JSON-Block ausbrechen wollen. */
@@ -2034,6 +2265,17 @@ async function urlsUndEinwilligung(PORT) {
 
     // --- Karte 1430, Meilenstein 1: CSP-Header, Inline-Skripte, Theme, Bedienung ---
     await pruefeCspMeilenstein1(SITE, 'urlsUndEinwilligung', { bedienung: true });
+
+    // --- Karte 1492: Cache-Header und frame-ancestors (Mess-ID G-E2ETEST) ------
+    await test_k1_2_cacheAbhaengig(SITE);
+    await test_k1_3_cacheUnabhaengig(SITE, 'urlsUndEinwilligung', [...K1492_OHNE_TEXTE, '/admin/login']);
+    test_k1_4_cacheKopfPrivat();
+    await test_k1_5_cacheGegenprobe(SITE);
+    await test_k1_6_cacheUnbekannterPfad(SITE, 'urlsUndEinwilligung', true);
+    await test_k1_7_keinNoStore(SITE);
+    await test_k2_2_ohneImgSrc(SITE);
+    await test_k3_1_frameAncestors(SITE, 'urlsUndEinwilligung');
+    await test_k3_2_frameAncestorsAdmin(SITE, 'urlsUndEinwilligung');
 
     // --- Karte 1408: Schriften vom eigenen Server (Startseite, Beitrag, Kategorie) ---
     const startHtml = (await holen('/')).text;
@@ -2721,6 +2963,12 @@ async function ohneDaten(PORT) {
     });
     // Karte 1430, Meilenstein 3: Admin-Seiten mit Sitzung, auch mit Cookie granted.
     await pruefeAdminMeilenstein3(SITE, keks, 'obrien');
+    // Karte 1492: ohne Mess-ID hängt keine Seite vom Cookie ab; frame-ancestors.
+    await test_k1_3_cacheUnabhaengig(SITE, 'ohneDaten', [...K1492_ABHAENGIG, ...K1492_OHNE_TEXTE, '/admin/login']);
+    await test_k1_3_cacheUnabhaengig(SITE, 'ohneDaten', ['/admin'], keks);
+    await test_k1_6_cacheUnbekannterPfad(SITE, 'ohneDaten', false);
+    await test_k3_1_frameAncestors(SITE, 'ohneDaten');
+    await test_k3_2_frameAncestorsAdmin(SITE, 'ohneDaten', keks);
     const speichern = await fetch(`${SITE}/api/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: keks },

@@ -1,7 +1,15 @@
 import { defineMiddleware } from 'astro:middleware';
 import { isValidSession } from './lib/session';
 import { originOf } from './lib/allowed-domains';
-import { CONSENT_KEKS, GA_FREI_LOCAL, gaFreigabe, richtlinieMitFreigabe } from './lib/csp';
+import {
+  CONSENT_KEKS,
+  GA_FREI_LOCAL,
+  cacheKopfPrivat,
+  einwilligungsabhaengig,
+  gaFreigabe,
+  richtlinieMitFreigabe,
+  richtlinieMitRahmen,
+} from './lib/csp';
 
 // Astro erlaubt Proxy-Header nur für die Domain, die beim Build in SITE_URL stand.
 // Weicht SITE_URL zur Laufzeit davon ab, scheitern Formular-POSTs (Admin-Login)
@@ -39,6 +47,17 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // Continue with the request
   const antwort = await next();
   const kopf = antwort.headers.get('content-security-policy');
-  if (frei && kopf) antwort.headers.set('content-security-policy', richtlinieMitFreigabe(kopf));
+  if (!kopf) return antwort;
+  // Card 1492 K3: exactly one frame-ancestors ('none' under /admin).
+  const rahmen = richtlinieMitRahmen(kopf, url.pathname);
+  antwort.headers.set('content-security-policy', frei ? richtlinieMitFreigabe(rahmen) : rahmen);
+  // Card 1492 K1: HTML and CSP of this page differ by consent cookie, so no
+  // shared cache may store it, with or without the cookie in this request.
+  // Only rendered pages carry a CSP; sitemap, RSS, API and files stay as they are.
+  if (einwilligungsabhaengig(url.pathname)) {
+    const cache = cacheKopfPrivat(antwort.headers.get('cache-control'), antwort.headers.get('vary'));
+    antwort.headers.set('cache-control', cache.cacheControl);
+    antwort.headers.set('vary', cache.vary);
+  }
   return antwort;
 });
