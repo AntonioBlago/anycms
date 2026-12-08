@@ -97,6 +97,11 @@ connector from this monorepo, so the connector is built first.
    | `PUBLIC_GA_MEASUREMENT_ID` | Optional Google Analytics id (`G-...`), overrides `gaId` in `site-config.json` |
    | `VISIBLY_WEBHOOK_SECRET`, `VISIBLY_API_KEY` | The connection to Visibly |
 
+   `SITE_URL` must already be set **when the image is built**, not only when
+   it starts: Astro bakes `security.allowedDomains` (derived from `SITE_URL`)
+   into the build and never re-reads it. Without it the admin login answers
+   403 behind an HTTPS proxy. See [Deployment](#deployment).
+
    All variables, including `POSTS_DIR`, `ARTICLE_STORE` and
    `VISIBLY_PUBLISH_DIRECTLY`:
    [root README](../../README.md#3-deploy-your-connector-with-the-same-secret).
@@ -285,11 +290,36 @@ does not fit.
    `/data/posts`); without the volume they are gone after the next deploy.
 4. Set the variables from step 4 of the Quick Start, at least `SITE_URL`,
    `VISIBLY_WEBHOOK_SECRET`, `VISIBLY_API_KEY`, `ADMIN_EMAIL` and `ADMIN_PASS`.
+   Set **`SITE_URL` before the first deploy** (for example
+   `SITE_URL=https://blog.example.org`). The Dockerfile declares `ARG SITE_URL`,
+   and Railway passes a service variable of that name to the build. If you
+   add or change `SITE_URL` later, trigger a new deploy so the image is
+   rebuilt; a restart is not enough.
 5. Open `https://<your-domain>/robots.txt`: the `Sitemap:` line must show your
    own domain.
 
 The full walk-through, including the connection test in Visibly:
 [root README](../../README.md#start-building).
+
+**Admin login behind the proxy (`security.allowedDomains`):** Astro checks the
+`Origin` header of every form POST against the request URL. Without
+`allowedDomains` it ignores `Host` and `X-Forwarded-*` and expects
+`http://localhost:<PORT>`, so the browser's `https://<your-domain>` origin gets
+a 403. `astro.config.mjs` therefore sets exactly the domain from `SITE_URL`:
+
+```js
+// SITE_URL=https://blog.example.org  ->  at build time
+security: { allowedDomains: [{ protocol: 'https', hostname: 'blog.example.org' }] }
+```
+
+Only that one domain is trusted; other `X-Forwarded-Host` values and foreign
+origins (`https://evil.com`) still get a 403, and `checkOrigin` stays on.
+Without `SITE_URL` (local `npm run dev`, `npm run preview`,
+`node dist/server/entry.mjs`) nothing changes. Astro writes the setting into
+`dist/server/entry.mjs` at build time, so a build without `SITE_URL` that is
+started with `SITE_URL` still answers 403 behind a proxy; the server logs
+`SITE_URL (...) war beim Build nicht gesetzt` at the first request.
+Fix: set `SITE_URL` for the build and deploy again.
 
 **Security checklist:**
 - Use a strong admin password (16+ characters)

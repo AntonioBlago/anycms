@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   @astrojs/sitemap 3.7.7, zod 4.6.7 (via astro). The `sharp` override is gone, astro 7
   declares sharp ^0.35 itself. Node 22.23.4 or newer is required.
 
+### Fixed
+- Admin login (and every other form POST with the origin check) answered 403 behind an HTTPS proxy
+  such as Railway, because `security.allowedDomains` was unset. `astro.config.mjs` now derives it from
+  `SITE_URL` and trusts exactly that domain, e.g. `SITE_URL=https://blog.example.org` gives
+  `security: { allowedDomains: [{ protocol: 'https', hostname: 'blog.example.org' }] }`.
+  Foreign origins and foreign `X-Forwarded-Host` values still get 403, `checkOrigin` stays on, and
+  without `SITE_URL` (local dev, preview) nothing changes.
+  Build time, not runtime: astro 7 serializes `allowedDomains` into `dist/server/entry.mjs`
+  (`"allowedDomains":[...]` in the manifest) and `@astrojs/node` 11 reads it from there; no
+  environment variable is evaluated at start. `SITE_URL` must therefore be set for `astro build`
+  (the Dockerfile declares `ARG SITE_URL`, Railway passes the service variable to it), and changing
+  it needs a rebuild. If `SITE_URL` at start differs from the build, `src/middleware.ts` logs a warning.
+  Steps for users of the starter: take over `astro.config.mjs`, `src/lib/allowed-domains.ts`,
+  `src/middleware.ts` and the `ARG SITE_URL` line of the Dockerfile, set `SITE_URL` before the next
+  deploy and redeploy.
+
 ### Changed
 - `@astrojs/tailwind` is removed (it supports astro up to 5 only). Tailwind 3 now runs as a
   PostCSS plugin through the new `postcss.config.cjs`; `tailwind.config.mjs` and the CSS stay as they were.
@@ -25,7 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The stricter astro 7 compiler rejected HTML comments inside a `{cond ? (...) : (...)}`
   expression in `BaseLayout.astro` and two stray `</div>` in `admin/authors.astro`; both are fixed.
 - Admin form posts: without `security.allowedDomains` astro 7 compares the `Origin` header with
-  `http://localhost:<PORT>` (astro 5: `http://localhost`). Behind a proxy set `security.allowedDomains`.
+  `http://localhost:<PORT>` (astro 5: `http://localhost`). Behind a proxy that is a 403 on the admin login;
+  see "Fixed" below for how the starter sets `security.allowedDomains` from `SITE_URL`.
 
 ### Steps for users of the starter when updating
 1. Use Node 22.23.4 or newer (Docker image `node:22-alpine` and CI `node-version: 22` already resolve to it).

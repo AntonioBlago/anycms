@@ -10,10 +10,10 @@
  * Run:  npm run build && node test/e2e.mjs
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -710,19 +710,16 @@ async function ohneDaten(PORT) {
     assert.doesNotMatch(blogHtml, /consent-banner|data-consent|googletagmanager/, 'Ohne Mess-ID erscheint eine Einwilligungsabfrage oder Google Analytics');
 
     // Admin speichert die Einstellungen: nur die JSON ändert sich.
-    // Ohne security.allowedDomains ignoriert Astro den Host-Header und prüft
-    // den Formular-Origin gegen http://localhost:PORT (astro 7; bis astro 5 ohne Port) (Admin hinter Proxy ist ein
-    // eigenes Paket). Deshalb beide Origins versuchen.
-    let anmeldung;
-    for (const origin of [SITE, 'http://localhost', `http://localhost:${PORT}`]) {
-      anmeldung = await fetch(`${SITE}/admin/login`, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { Origin: origin },
-        body: new URLSearchParams({ email: 'admin@example.com', password: 'e2e-pass' }),
-      });
-      if (anmeldung.status !== 403) break;
-    }
+    // Dieser Build entstand ohne SITE_URL, also ohne security.allowedDomains:
+    // Astro prüft den Formular-Origin gegen http://localhost:PORT (astro 7;
+    // bis astro 5 ohne Port). Das ist der lokale Fall (K3 aus Karte 1454).
+    // Den Fall hinter einem HTTPS-Proxy deckt hinterProxy() ab.
+    const anmeldung = await fetch(`${SITE}/admin/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { Origin: `http://localhost:${PORT}` },
+      body: new URLSearchParams({ email: 'admin@example.com', password: 'e2e-pass' }),
+    });
     const keks = anmeldung.headers.getSetCookie()
       .find((c) => c.startsWith('admin-session='))?.split(';')[0];
     assert.ok(keks, `Admin-Login ohne Session-Cookie (Status ${anmeldung.status})`);
@@ -756,6 +753,92 @@ async function ohneDaten(PORT) {
   }
 }
 
+/**
+ * Admin-Login hinter einem HTTPS-Proxy (Karte 1454). Astro schreibt
+ * security.allowedDomains beim Build ins Manifest, deshalb entsteht hier ein
+ * zweiter Build mit SITE_URL=https://blog.example.org in einem eigenen Ordner.
+ * Der Proxy wird nachgestellt: der Server lauscht auf 127.0.0.1, die Anfragen
+ * tragen Host, X-Forwarded-Host, -Proto und -Port wie bei Railway.
+ */
+async function hinterProxy(PORT) {
+  const DOMAIN = 'blog.example.org';
+  const SITE_URL = `https://${DOMAIN}`;
+  const BASIS = `http://127.0.0.1:${PORT}`;
+  const OUT = '.e2e-proxy-dist';
+  const login = (headers) => new Promise((resolve, reject) => {
+    const body = new URLSearchParams({ email: 'admin@example.com', password: 'e2e-pass' }).toString();
+    const req = httpRequest(`${BASIS}/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body), ...headers },
+    }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, keks: res.headers['set-cookie'] ?? [] })); });
+    req.on('error', reject);
+    req.end(body);
+  });
+  const proxy = (host, origin) => ({
+    Host: host, 'X-Forwarded-Host': host, 'X-Forwarded-Proto': 'https', 'X-Forwarded-Port': '443', Origin: origin,
+  });
+  const starten = (dist, siteUrl) => {
+    const env = { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: siteUrl, ARTICLE_STORE: '',
+      ADMIN_EMAIL: 'admin@example.com', ADMIN_PASS: 'e2e-pass' };
+    delete env.POSTS_DIR;
+    const log = { text: '' };
+    const server = spawn(process.execPath, [`${dist}/server/entry.mjs`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    server.stdout.on('data', (d) => { log.text += d; });
+    server.stderr.on('data', (d) => { log.text += d; });
+    return { server, log };
+  };
+  const beenden = async (server) => {
+    if (server && server.exitCode === null) {
+      const beendet = new Promise((r) => server.once('exit', r));
+      server.kill();
+      await beendet;
+    }
+  };
+  let laufend;
+  try {
+    const bau = spawnSync(process.execPath, ['node_modules/astro/bin/astro.mjs', 'build', '--outDir', OUT], {
+      env: { ...process.env, SITE_URL }, encoding: 'utf8',
+    });
+    assert.equal(bau.status, 0, `Build mit SITE_URL fehlgeschlagen: ${bau.stdout}${bau.stderr}`);
+
+    laufend = starten(OUT, SITE_URL);
+    assert.ok(await warteAuf(`${BASIS}/health`), 'Astro-Server (Build mit SITE_URL) ist nicht hochgekommen');
+    // K1: Proxy-Header plus Origin = SITE_URL ergibt keinen 403.
+    const gut = await login(proxy(DOMAIN, SITE_URL));
+    assert.equal(gut.status, 302, `Login hinter Proxy ergab ${gut.status}, erwartet 302`);
+    assert.ok(gut.keks.some((c) => c.startsWith('admin-session=')), 'Login hinter Proxy ohne Session-Cookie');
+    // K2: fremder Origin, und ein gefälschter Forwarded-Host, der nicht zur erlaubten Domain passt.
+    for (const [name, headers] of [
+      ['Origin evil.com bei korrekten Proxy-Headern', proxy(DOMAIN, 'https://evil.com')],
+      ['Forwarded-Host evil.com mit Origin evil.com', proxy('evil.com', 'https://evil.com')],
+      ['Forwarded-Host evil.com mit Origin = SITE_URL', { ...proxy(DOMAIN, SITE_URL), Host: `127.0.0.1:${PORT}`, 'X-Forwarded-Host': 'evil.com' }],
+      ['Origin = SITE_URL ohne Proxy-Header', { Origin: SITE_URL }],
+    ]) {
+      const antwort = await login(headers);
+      assert.equal(antwort.status, 403, `${name}: Status ${antwort.status}, erwartet 403`);
+      assert.equal(antwort.keks.length, 0, `${name}: Session-Cookie trotz 403`);
+    }
+    assert.doesNotMatch(laufend.log.text, /SITE_URL .* war beim Build/, 'Warnung trotz passendem Build');
+    await beenden(laufend.server);
+
+    // Laufzeitfall: normaler Build ohne SITE_URL, Start mit SITE_URL. Astro liest
+    // allowedDomains nur beim Build, der Login bleibt gesperrt, das Log sagt warum.
+    laufend = starten('dist', SITE_URL);
+    assert.ok(await warteAuf(`${BASIS}/health`), 'Astro-Server (Build ohne SITE_URL) ist nicht hochgekommen');
+    const ohneBau = await login(proxy(DOMAIN, SITE_URL));
+    assert.equal(ohneBau.status, 403, `Build ohne SITE_URL: Login ergab ${ohneBau.status}, erwartet 403`);
+    assert.match(laufend.log.text, /war beim Build nicht gesetzt/, `Keine Warnung zur fehlenden Build-Zeit-SITE_URL: ${laufend.log.text}`);
+    console.log('E2E hinter Proxy bestanden: Origin = SITE_URL 302, evil.com und falscher Forwarded-Host 403, Build ohne SITE_URL warnt im Log');
+  } catch (fehler) {
+    process.stderr.write(`[astro proxy] ${laufend?.log.text ?? ''}
+`);
+    throw fehler;
+  } finally {
+    await beenden(laufend?.server);
+    await rm(OUT, { recursive: true, force: true });
+  }
+}
+
 // Ohne VISIBLY_PUBLISH_DIRECTLY: Default ist direkt veröffentlichen.
 await lauf('files', 4399);
 await lauf('github', 4397, 'true');
@@ -763,3 +846,4 @@ await lauf('github', 4397, 'true');
 await lauf('files', 4393, 'false');
 await ohneDaten(4395);
 await urlsUndEinwilligung(4391);
+await hinterProxy(4389);
