@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Major upgrade closes five advisories that the audit gate had listed as exceptions:
+  astro GHSA-26w7-cxv4-gfx2 (critical, AVIF remote code execution), GHSA-2pvr-wf23-7pc7
+  (SSRF), GHSA-8hv8-536x-4wqp (XSS), @astrojs/node GHSA-qh8j-hqjv-7m4x and
+  zod GHSA-mrhx-c7xc-m3w5. `.github/audit-allowlist.json` is empty again.
+- Versions: astro 5.18.2 to 7.4.14, @astrojs/node 9.5.5 to 11.1.15, @astrojs/mdx 4 to 8.1.6,
+  @astrojs/markdoc 0.15 to 2.1.6, @astrojs/react 4 to 7.1.9, @astrojs/rss 4.0.20,
+  @astrojs/sitemap 3.7.7, zod 4.6.7 (via astro). The `sharp` override is gone, astro 7
+  declares sharp ^0.35 itself. Node 22.23.4 or newer is required.
+
+### Fixed
+- Admin login (and every other form POST with the origin check) answered 403 behind an HTTPS proxy
+  such as Railway, because `security.allowedDomains` was unset. `astro.config.mjs` now derives it from
+  `SITE_URL` and trusts exactly that domain, e.g. `SITE_URL=https://blog.example.org` gives
+  `security: { allowedDomains: [{ protocol: 'https', hostname: 'blog.example.org' }] }`.
+  Foreign origins and foreign `X-Forwarded-Host` values still get 403, `checkOrigin` stays on, and
+  without `SITE_URL` (local dev, preview) nothing changes.
+  Build time, not runtime: astro 7 serializes `allowedDomains` into `dist/server/entry.mjs`
+  (`"allowedDomains":[...]` in the manifest) and `@astrojs/node` 11 reads it from there; no
+  environment variable is evaluated at start. `SITE_URL` must therefore be set for `astro build`
+  (the Dockerfile declares `ARG SITE_URL`, Railway passes the service variable to it), and changing
+  it needs a rebuild. If `SITE_URL` at start differs from the build, `src/middleware.ts` logs a warning.
+  Steps for users of the starter: take over `astro.config.mjs`, `src/lib/allowed-domains.ts`,
+  `src/middleware.ts` and the `ARG SITE_URL` line of the Dockerfile, set `SITE_URL` before the next
+  deploy and redeploy.
+
+### Changed
+- `@astrojs/tailwind` is removed (it supports astro up to 5 only). Tailwind 3 now runs as a
+  PostCSS plugin through the new `postcss.config.cjs`; `tailwind.config.mjs` and the CSS stay as they were.
+- `AdminLayout.astro` uses `<ClientRouter />` (`<ViewTransitions />` was removed in astro 6).
+- `/api/comments/submit` imports `z` from `astro/zod` instead of `astro:content`.
+- The stricter astro 7 compiler rejected HTML comments inside a `{cond ? (...) : (...)}`
+  expression in `BaseLayout.astro` and two stray `</div>` in `admin/authors.astro`; both are fixed.
+- Admin form posts: without `security.allowedDomains` astro 7 compares the `Origin` header with
+  `http://localhost:<PORT>` (astro 5: `http://localhost`). Behind a proxy that is a 403 on the admin login;
+  see "Fixed" below for how the starter sets `security.allowedDomains` from `SITE_URL`.
+
+### Steps for users of the starter when updating
+1. Use Node 22.23.4 or newer (Docker image `node:22-alpine` and CI `node-version: 22` already resolve to it).
+2. Take over `package.json`, `package-lock.json`, `postcss.config.cjs` and `astro.config.mjs`
+   (the `@astrojs/tailwind` import and integration are gone), then run `npm ci`.
+3. Own pages and layouts: replace `ViewTransitions` with `ClientRouter`, import `z` from
+   `astro/zod`, and remove invalid HTML such as unclosed or stray tags and HTML comments inside
+   `{...}` expressions; the astro 7 compiler no longer repairs them.
+4. Custom remark/rehype plugins in `astro.config.mjs` additionally need `@astrojs/markdown-remark`
+   (astro 7 renders .md/.mdx with Satteri by default). The starter itself uses none.
+5. Run `npm run build` and `node test/e2e.mjs`.
+
 ### Changed
 - The start page is the blog overview, titled from `SITE_NAME`/`site-config.json`,
   instead of a landing page for the template. About page, footer, JSON-LD publisher

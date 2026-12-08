@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Astro starter for anyCMS is built on **Astro 5** with a focus on performance, SEO, and developer experience. It runs as a Node server (`@astrojs/node`, standalone), so articles the connector delivers at runtime appear without a rebuild.
+The Astro starter for anyCMS is built on **Astro 7** with a focus on performance, SEO, and developer experience. It runs as a Node server (`@astrojs/node`, standalone), so articles the connector delivers at runtime appear without a rebuild.
 
 ## Core Technologies
 

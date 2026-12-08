@@ -10,6 +10,10 @@ RUN cd packages/ai-automation-connector && npm ci --no-audit --no-fund && npm ru
 COPY apps/astro/package.json apps/astro/package-lock.json ./apps/astro/
 RUN cd apps/astro && npm ci --no-audit --no-fund
 COPY apps/astro ./apps/astro
+# Astro schreibt security.allowedDomains beim Build ins Manifest und liest es zur
+# Laufzeit nicht neu. Ohne SITE_URL hier ergibt der Admin-Login hinter einem
+# HTTPS-Proxy 403. Railway reicht Service-Variablen an deklarierte ARGs durch.
+ARG SITE_URL
 RUN cd apps/astro && npm run build
 
 FROM node:22-alpine
