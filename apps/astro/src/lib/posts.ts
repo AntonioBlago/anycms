@@ -3,6 +3,7 @@ import { POSTS_DIR } from './posts-dir';
 import path from 'path';
 import matter from 'gray-matter';
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from '../config/languages';
+import { slugify } from './utils';
 
 export interface BlogPostData {
   title: string;
@@ -46,8 +47,10 @@ function parseFrontmatter(data: Record<string, unknown>): BlogPostData {
     publishDate: new Date(data.publishDate as string || Date.now()),
     updateDate: data.updateDate ? new Date(data.updateDate as string) : undefined,
     author: String(data.author || 'default'),
-    category: String(data.category || 'Uncategorized'),
-    tags: Array.isArray(data.tags) ? data.tags : [],
+    // ANYCMS PATCH: a category or tag without letters or digits ("???") would
+    // get an empty slug and a URL like /blog/tag/; it falls back or is dropped.
+    category: slugify(String(data.category || '')) ? String(data.category) : 'Uncategorized',
+    tags: Array.isArray(data.tags) ? data.tags.filter((tag) => slugify(String(tag ?? '')) !== '') : [],
     featured: Boolean(data.featured),
     draft: Boolean(data.draft),
     heroImage: data.heroImage as string | undefined,

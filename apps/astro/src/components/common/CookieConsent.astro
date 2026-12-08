@@ -1,13 +1,23 @@
 ---
 /**
- * ANYCMS PATCH: Google Analytics only after consent.
+ * ANYCMS PATCH: Google Analytics only after consent (cards #15 and 1382).
  *
- * Without a measurement id (gaId / PUBLIC_GA_MEASUREMENT_ID) this renders
- * nothing: no prompt, no script. With one, the page carries no gtag.js tag;
- * the script below inserts it only after "Allow statistics". The choice is
- * kept in localStorage under `anycms-consent` ("granted" or "denied").
- * "Cookie settings" in the footer (data-consent-open) shows the prompt again;
- * declining removes _ga and _ga_<ID> on this domain and its parent domains.
+ * Renders nothing without a measurement id (gaId / PUBLIC_GA_MEASUREMENT_ID)
+ * and nothing on pages whose language has no consent texts (getConsentTexts
+ * returns null, config/i18n.ts): there is no prompt, no script and no
+ * Analytics on such pages. With both, the page carries no gtag.js tag; the
+ * script below inserts it only after "Allow statistics".
+ *
+ * The choice is kept in localStorage under `anycms-consent`, value "granted"
+ * or "denied" and nothing else. "Cookie settings" in the footer
+ * (data-consent-open) shows the prompt again. Declining, and a first visit
+ * without a stored choice, removes _ga and every _ga_* for every path prefix
+ * of the page, host-only and on each parent domain (never the bare TLD).
+ *
+ * The prompt is a non-modal notice (role="dialog" without aria-modal): focus
+ * is not moved on a first visit; opened from the footer, the dialog gets
+ * focus and the footer button gets it back afterwards. Escape closes it
+ * without a decision.
  */
 import { GA_MEASUREMENT_ID } from '../../data/site-config';
 import { getConsentTexts } from '../../config/i18n';
@@ -16,90 +26,149 @@ export interface Props {
   lang?: string;
 }
 
-const texte = getConsentTexts(Astro.props.lang, GA_MEASUREMENT_ID);
+const texte = GA_MEASUREMENT_ID ? getConsentTexts(Astro.props.lang, GA_MEASUREMENT_ID) : null;
+// Both buttons look the same: no choice is nudged.
+const knopf = 'min-h-11 px-4 py-2 text-sm text-text bg-background border border-text-muted rounded-full hover:bg-surface transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text';
 ---
 
-{GA_MEASUREMENT_ID && (
+{texte && (
   <>
     <div
       id="consent-banner"
       role="dialog"
       aria-labelledby="consent-title"
       aria-describedby="consent-text"
+      tabindex="-1"
       hidden
-      class="fixed inset-x-0 bottom-0 z-[60] border-t border-border bg-background p-4 shadow-lg"
+      class="fixed inset-x-0 bottom-0 z-[60] max-h-[70dvh] overflow-y-auto border-t border-text-muted bg-background text-text p-4 shadow-lg print:hidden"
     >
       <div class="container flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div class="text-sm max-w-3xl">
           <p id="consent-title" class="font-semibold mb-1">{texte.title}</p>
           <p id="consent-text" class="text-text-muted">{texte.text}</p>
         </div>
-        <div class="flex gap-2 shrink-0">
-          <button type="button" data-consent-choice="denied" class="px-4 py-2 text-sm border border-border rounded-full hover:bg-surface transition-colors">{texte.decline}</button>
-          <button type="button" data-consent-choice="granted" class="px-4 py-2 text-sm border border-border rounded-full hover:bg-surface transition-colors">{texte.accept}</button>
+        <div class="flex flex-wrap gap-2 shrink-0">
+          <button type="button" data-consent-choice="denied" class={knopf}>{texte.decline}</button>
+          <button type="button" data-consent-choice="granted" class={knopf}>{texte.accept}</button>
         </div>
       </div>
     </div>
     <script is:inline data-consent define:vars={{ gaId: GA_MEASUREMENT_ID }}>
       var SCHLUESSEL = 'anycms-consent';
       var banner = document.getElementById('consent-banner');
+      var geladen = false;   // gtag.js inserted on this page
+      var erlaubt = false;   // gtag() may write to the dataLayer
+      var ausloeser = null;  // footer button that opened the prompt
 
       function lesen() {
-        try { return localStorage.getItem(SCHLUESSEL); } catch (e) { return null; }
+        try { return window.localStorage.getItem(SCHLUESSEL); } catch (e) { return null; }
       }
 
       function speichern(wert) {
-        try { localStorage.setItem(SCHLUESSEL, wert); } catch (e) { /* private mode */ }
+        try { window.localStorage.setItem(SCHLUESSEL, wert); } catch (e) { /* storage blocked: this page only */ }
       }
 
-      // Exactly one gtag.js per page, even on a double click.
+      function senden() { window.dataLayer.push(arguments); }
+
+      // Every consent entry denies the advertising signals; the prompt only
+      // offers statistics.
+      function zustimmung(art, analytics) {
+        senden('consent', art, {
+          ad_storage: 'denied',
+          ad_user_data: 'denied',
+          ad_personalization: 'denied',
+          analytics_storage: analytics
+        });
+      }
+
+      // Exactly one gtag.js per page, even on a double click. After a
+      // withdrawal on the same page, consent turns measuring back on.
       function laden() {
-        if (window.__anycmsGa) return;
-        window.__anycmsGa = true;
         window['ga-disable-' + gaId] = false;
+        if (erlaubt) return;
+        erlaubt = true;
+        if (geladen) { zustimmung('update', 'granted'); return; }
+        geladen = true;
         window.dataLayer = window.dataLayer || [];
-        window.gtag = function () { window.dataLayer.push(arguments); };
-        window.gtag('js', new Date());
-        window.gtag('config', gaId);
+        window.gtag = function () { if (erlaubt) window.dataLayer.push(arguments); };
+        zustimmung('default', 'granted');
+        senden('js', new Date());
+        senden('config', gaId);
         var tag = document.createElement('script');
         tag.async = true;
         tag.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(gaId);
         document.head.appendChild(tag);
       }
 
-      // GA sets _ga and _ga_<ID> on the highest possible domain
-      // (.example.com), so delete for the host and every parent domain.
+      // GA sets _ga and _ga_<ID> on the highest possible domain and may use
+      // its own cookie path, so delete for every path prefix of this page,
+      // host-only and for every parent domain up to (not including) the TLD.
       function cookiesLoeschen() {
-        var teile = location.hostname.split('.');
+        var host = location.hostname;
+        var domains = [''];
+        if (/[a-z]/i.test(host) && host.indexOf(':') < 0) {
+          var teile = host.split('.');
+          for (var i = 0; i < teile.length - 1; i++) domains.push('; domain=.' + teile.slice(i).join('.'));
+        }
+        var pfade = ['/'];
+        var segmente = location.pathname.split('/').filter(Boolean);
+        for (var j = 1; j <= segmente.length; j++) pfade.push('/' + segmente.slice(0, j).join('/'));
         document.cookie.split(';').forEach(function (eintrag) {
           var name = eintrag.split('=')[0].trim();
           if (name !== '_ga' && name.indexOf('_ga_') !== 0) return;
-          document.cookie = name + '=; Max-Age=0; path=/';
-          for (var i = 0; i < teile.length - 1; i++) {
-            document.cookie = name + '=; Max-Age=0; path=/; domain=.' + teile.slice(i).join('.');
-          }
+          pfade.forEach(function (pfad) {
+            domains.forEach(function (domain) {
+              document.cookie = name + '=; Max-Age=0; path=' + pfad + domain;
+            });
+          });
         });
       }
 
-      function entscheiden(wert) {
-        speichern(wert);
+      function schliessen() {
         banner.hidden = true;
-        if (wert === 'granted') { laden(); return; }
-        window['ga-disable-' + gaId] = true;
-        cookiesLoeschen();
+        var ziel = ausloeser;
+        ausloeser = null;
+        if (ziel && ziel.focus) ziel.focus();
+      }
+
+      function entscheiden(wert) {
+        if (wert !== 'granted' && wert !== 'denied') return;
+        speichern(wert);
+        if (wert === 'granted') laden();
+        else {
+          if (erlaubt) zustimmung('update', 'denied');
+          erlaubt = false;
+          window['ga-disable-' + gaId] = true;
+          cookiesLoeschen();
+        }
+        schliessen();
       }
 
       var stand = lesen();
       if (stand === 'granted') laden();
-      else if (stand !== 'denied') banner.hidden = false;
+      else {
+        // Without a stored choice, GA cookies from before (an older version
+        // of this site, another tool) go as well.
+        if (stand !== 'denied') { cookiesLoeschen(); banner.hidden = false; }
+      }
 
       document.addEventListener('click', function (ereignis) {
         var ziel = ereignis.target && ereignis.target.closest
           ? ereignis.target.closest('[data-consent-choice],[data-consent-open]')
           : null;
         if (!ziel) return;
-        if (ziel.hasAttribute('data-consent-open')) { banner.hidden = false; return; }
+        if (ziel.hasAttribute('data-consent-open')) {
+          ausloeser = ziel;
+          banner.hidden = false;
+          banner.focus();
+          return;
+        }
         entscheiden(ziel.getAttribute('data-consent-choice'));
+      });
+
+      document.addEventListener('keydown', function (ereignis) {
+        if (ereignis.key !== 'Escape' || banner.hidden) return;
+        schliessen();
       });
     </script>
   </>

@@ -157,9 +157,20 @@ export function t(language: string, key: keyof Translations): string {
 /**
  * ANYCMS PATCH: texts of the consent prompt for Google Analytics
  * (components/common/CookieConsent.astro). `{id}` becomes the measurement id
- * without "G-", i.e. the real cookie name. German and English are built in;
- * other languages or own wording go into translations.json as
- * `"<lang>": { "consent": { "title": "...", ... } }`, English is the fallback.
+ * without "G-", i.e. the real cookie name.
+ *
+ * Fail closed (card 1382): the prompt is only shown in the language of the
+ * page. German and English are built in, regional codes (de-AT, en_US) use the
+ * base language. For every other language, and for a missing or empty one,
+ * getConsentTexts returns null: the page shows no prompt, no "Cookie settings"
+ * link and loads no Google Analytics.
+ *
+ * Own wording goes into public/data/i18n/translations.json as
+ * `"<lang>": { "consent": { "title", "text", "accept", "decline", "settings" } }`.
+ * It only counts with all five keys non-empty and the literal `_ga_{id}` in
+ * `text`; a partial entry counts as not translated (other languages: null,
+ * German/English: the built-in texts). A translations.json that is not valid
+ * JSON counts as no override.
  */
 export interface ConsentTexts {
   title: string;
@@ -168,6 +179,8 @@ export interface ConsentTexts {
   decline: string;
   settings: string;
 }
+
+const CONSENT_SCHLUESSEL: Array<keyof ConsentTexts> = ['title', 'text', 'accept', 'decline', 'settings'];
 
 const CONSENT_TEXTS: Record<string, ConsentTexts> = {
   en: {
@@ -186,9 +199,63 @@ const CONSENT_TEXTS: Record<string, ConsentTexts> = {
   },
 };
 
-export function getConsentTexts(language: string | undefined, measurementId: string): ConsentTexts {
-  const lang = language ?? '';
-  const eigene = (translations[lang] as unknown as { consent?: Partial<ConsentTexts> } | undefined)?.consent;
-  const texte = { ...(CONSENT_TEXTS[lang] ?? CONSENT_TEXTS.en), ...eigene };
-  return { ...texte, text: texte.text.replace('{id}', measurementId.replace(/^G-/, '')) };
+/** Base language of a code: "de-AT" -> "de", "es_ES" -> "es", "" -> "". */
+function basisSprache(sprache: string): string {
+  return sprache.trim().toLowerCase().split(/[-_]/)[0];
+}
+
+/** A complete own text from translations.json, or null. */
+function eigeneTexte(sprache: string): ConsentTexts | null {
+  // translations.json may hold `null` or an array: that counts as no override.
+  const alle = translations && typeof translations === 'object' && !Array.isArray(translations) ? translations : {};
+  const eintrag = (alle as unknown as Record<string, { consent?: unknown } | undefined>)[sprache];
+  const consent = eintrag && typeof eintrag === 'object' ? eintrag.consent : undefined;
+  if (!consent || typeof consent !== 'object') return null;
+  const werte = consent as Record<string, unknown>;
+  const vollstaendig = CONSENT_SCHLUESSEL.every((k) => typeof werte[k] === 'string' && (werte[k] as string).trim() !== '');
+  if (!vollstaendig || !(werte.text as string).includes('_ga_{id}')) return null;
+  return Object.fromEntries(CONSENT_SCHLUESSEL.map((k) => [k, werte[k] as string])) as unknown as ConsentTexts;
+}
+
+export function getConsentTexts(language: string | undefined, measurementId: string): ConsentTexts | null {
+  if (typeof language !== 'string' || language.trim() === '') return null;
+  const basis = basisSprache(language);
+  if (!basis) return null;
+  const texte = eigeneTexte(language) ?? eigeneTexte(basis) ?? CONSENT_TEXTS[basis] ?? null;
+  if (!texte) return null;
+  return { ...texte, text: texte.text.split('{id}').join(measurementId.replace(/^G-/, '')) };
+}
+
+/**
+ * Languages the site renders pages in (card 1382, build warning): the base
+ * language of `locale` (es_ES -> es) plus every subfolder of `postsDir` named
+ * like a language code (two lower-case letters) that holds at least one file.
+ * Without a readable `postsDir` only the base language.
+ */
+export function seitenSprachen(locale: string | undefined, postsDir: string | undefined): string[] {
+  const sprachen = new Set<string>();
+  const basis = basisSprache(locale ?? '');
+  if (basis) sprachen.add(basis);
+  if (postsDir) {
+    let eintraege: fs.Dirent[] = [];
+    try { eintraege = fs.readdirSync(postsDir, { withFileTypes: true }); } catch { /* no folder: base language only */ }
+    for (const eintrag of eintraege) {
+      if (!eintrag.isDirectory() || !/^[a-z]{2}$/.test(eintrag.name)) continue;
+      try {
+        if (fs.readdirSync(path.join(postsDir, eintrag.name), { withFileTypes: true }).some((d) => d.isFile())) {
+          sprachen.add(eintrag.name);
+        }
+      } catch { /* unreadable folder: not a language */ }
+    }
+  }
+  return [...sprachen];
+}
+
+/**
+ * Languages among `sprachen` without consent texts, sorted and without
+ * duplicates. There Analytics stays off. Without a measurement id always [].
+ */
+export function fehlendeEinwilligungssprachen(gaId: string | undefined, sprachen: Iterable<string>): string[] {
+  if (!gaId) return [];
+  return [...new Set([...sprachen].filter((sprache) => getConsentTexts(sprache, gaId) === null))].sort();
 }
