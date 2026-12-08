@@ -1,5 +1,4 @@
 import { defineConfig } from 'astro/config';
-import tailwind from '@astrojs/tailwind';
 import mdx from '@astrojs/mdx';
 import react from '@astrojs/react';
 import markdoc from '@astrojs/markdoc';
@@ -12,9 +11,6 @@ export default defineConfig({
   // SITE_URL at runtime (src/data/site-config.ts).
   trailingSlash: 'never', // Enforce consistent URLs without trailing slashes
   integrations: [
-    tailwind({
-      applyBaseStyles: false,
-    }),
     mdx(),
     react(),
     markdoc(),

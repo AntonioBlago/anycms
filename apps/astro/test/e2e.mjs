@@ -711,10 +711,10 @@ async function ohneDaten(PORT) {
 
     // Admin speichert die Einstellungen: nur die JSON ändert sich.
     // Ohne security.allowedDomains ignoriert Astro den Host-Header und prüft
-    // den Formular-Origin gegen http://localhost (Admin hinter Proxy ist ein
+    // den Formular-Origin gegen http://localhost:PORT (astro 7; bis astro 5 ohne Port) (Admin hinter Proxy ist ein
     // eigenes Paket). Deshalb beide Origins versuchen.
     let anmeldung;
-    for (const origin of [SITE, 'http://localhost']) {
+    for (const origin of [SITE, 'http://localhost', `http://localhost:${PORT}`]) {
       anmeldung = await fetch(`${SITE}/admin/login`, {
         method: 'POST',
         redirect: 'manual',

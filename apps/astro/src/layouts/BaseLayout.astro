@@ -157,7 +157,6 @@ const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
     
     <!-- Navigation buttons -->
     {isPolicyPage ? (
-      <!-- Policy pages: Back to Home -->
       <a
         href="/"
         class="fixed top-4 right-16 z-50 flex items-center gap-2 px-3 py-2 hover:opacity-70 transition-opacity text-text text-sm"
@@ -170,7 +169,6 @@ const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
         <span>Home</span>
       </a>
     ) : isBlogPage ? (
-      <!-- Blog pages: Search + Home -->
       <div class="fixed top-4 right-16 z-50 flex items-center gap-2">
         <a
           href="/"
@@ -198,7 +196,6 @@ const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
         )}
       </div>
     ) : !hideSearch && (
-      <!-- Other pages: Search only -->
       <button
         id="search-trigger"
         class="fixed top-4 right-16 z-50 p-2 hover:opacity-70 transition-opacity"

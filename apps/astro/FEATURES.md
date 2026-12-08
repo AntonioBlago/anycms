@@ -14,7 +14,7 @@
 
 ## Core Features
 
-### 1. **Static Site Generation with Astro 5**
+### 1. **Static Site Generation with Astro 7**
 - Lightning-fast page loads through static site generation (SSG)
 - Partial hydration for interactive components
 - Zero JavaScript by default
