@@ -78,6 +78,25 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Astro, consent and URLs (2026-12-08, card #1382): the consent prompt is
+  shown only in the language of the page (German, English); on pages in other
+  languages, or without a language, there is no prompt and no Google Analytics
+  at all, also after a consent given on a German or English page. Own texts in
+  `translations.json` count only with all five keys and `_ga_{id}`. Every
+  consent signal keeps the advertising signals denied; withdrawing and
+  consenting again on the same page measures again without a second gtag.js;
+  after a withdrawal `gtag()` writes nothing more. `_ga` and every `_ga_*` are
+  deleted for every path prefix and parent domain, also on a first visit
+  without a stored choice. The prompt gets focus only when opened from the
+  footer, closes with Escape, stays within 70 % of the screen height and is
+  hidden in print. New build warning `[anycms-consent]` (integration in
+  `astro.config.mjs`) when a measurement id meets a page language without
+  consent texts; it never stops the build. Slugs: punctuation, `/` and `&`
+  become one hyphen, upper-case spellings answer `301` in one hop, unknown
+  categories and tags `404`, the admin tag list uses the same `slugify`. CI:
+  Docker smoke test checks the `Location` header of `/blog/` and
+  `//evil.com/`, hygiene steps "Eine Slug-Funktion" and "Kein Client-Router im
+  öffentlichen Layout".
 - Security (npm audit, production dependencies): CI audits the Astro starter
   now too. Before, the audit step ran only for Next.js (`if: matrix.app ==
   'nextjs'`), so the Astro lockfile was never checked in CI. One script,

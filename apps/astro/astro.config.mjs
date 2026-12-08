@@ -4,6 +4,38 @@ import react from '@astrojs/react';
 import markdoc from '@astrojs/markdoc';
 import node from '@astrojs/node';
 import { allowedDomainsFromSiteUrl, originOf } from './src/lib/allowed-domains.ts';
+import { SITE_CONFIG } from './src/data/site-config.ts';
+import { POSTS_DIR } from './src/lib/posts-dir.ts';
+import { fehlendeEinwilligungssprachen, seitenSprachen } from './src/config/i18n.ts';
+
+// ANYCMS PATCH (card 1382): warn at build time when a measurement id meets a
+// page language without consent texts. There the template neither asks nor
+// measures (fail closed, src/config/i18n.ts). Same sources as the pages:
+// SITE_CONFIG (gaId, locale) and POSTS_DIR. Only a warning, never a failed
+// build; it sees what holds while `astro build` runs.
+function consentWarnung() {
+  return {
+    name: 'anycms-consent',
+    hooks: {
+      'astro:build:done': ({ logger }) => {
+        let fehlend = [];
+        try {
+          fehlend = fehlendeEinwilligungssprachen(SITE_CONFIG.gaId, seitenSprachen(SITE_CONFIG.locale, POSTS_DIR));
+        } catch (fehler) {
+          logger.info(`consent check skipped: ${fehler instanceof Error ? fehler.message : String(fehler)}`);
+          return;
+        }
+        if (fehlend.length === 0) return;
+        logger.warn(
+          `PUBLIC_GA_MEASUREMENT_ID is set, but there are no consent texts for: ${fehlend.join(', ')}. ` +
+            'Analytics stays off on these pages (no consent prompt, no measuring). ' +
+            'Add complete "consent" texts to public/data/i18n/translations.json or use a translated locale. ' +
+            'See README, "Analytics and your privacy policy".',
+        );
+      },
+    },
+  };
+}
 
 // ANYCMS PATCH: security.allowedDomains aus SITE_URL. Astro bakt die Liste beim
 // Build ins Manifest, SITE_URL muss also schon beim `astro build` gesetzt sein
@@ -20,6 +52,7 @@ export default defineConfig({
     mdx(),
     react(),
     markdoc(),
+    consentWarnung(),
   ],
   output: 'server',
   ...(allowedDomains.length ? { security: { allowedDomains } } : {}),
