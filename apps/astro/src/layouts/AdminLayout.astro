@@ -1,5 +1,5 @@
 ---
-import { ViewTransitions } from 'astro:transitions';
+import { ClientRouter } from 'astro:transitions';
 import { SITE_CONFIG } from '../data/site-config';
 import SEOHead from '../components/seo/SEOHead.astro';
 import ThemeToggle from '../components/common/ThemeToggle.astro';
@@ -38,7 +38,7 @@ const currentPath = Astro.url.pathname;
       noindex={true}
     />
     
-    <ViewTransitions />
+    <ClientRouter />
     
     <!-- ANYCMS PATCH: no Google Analytics in the admin. It loaded without
          consent; public pages ask first (components/common/CookieConsent.astro). -->

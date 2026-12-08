@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Major upgrade closes five advisories that the audit gate had listed as exceptions:
+  astro GHSA-26w7-cxv4-gfx2 (critical, AVIF remote code execution), GHSA-2pvr-wf23-7pc7
+  (SSRF), GHSA-8hv8-536x-4wqp (XSS), @astrojs/node GHSA-qh8j-hqjv-7m4x and
+  zod GHSA-mrhx-c7xc-m3w5. `.github/audit-allowlist.json` is empty again.
+- Versions: astro 5.18.2 to 7.4.14, @astrojs/node 9.5.5 to 11.1.15, @astrojs/mdx 4 to 8.1.6,
+  @astrojs/markdoc 0.15 to 2.1.6, @astrojs/react 4 to 7.1.9, @astrojs/rss 4.0.20,
+  @astrojs/sitemap 3.7.7, zod 4.6.7 (via astro). The `sharp` override is gone, astro 7
+  declares sharp ^0.35 itself. Node 22.23.4 or newer is required.
+
+### Changed
+- `@astrojs/tailwind` is removed (it supports astro up to 5 only). Tailwind 3 now runs as a
+  PostCSS plugin through the new `postcss.config.cjs`; `tailwind.config.mjs` and the CSS stay as they were.
+- `AdminLayout.astro` uses `<ClientRouter />` (`<ViewTransitions />` was removed in astro 6).
+- `/api/comments/submit` imports `z` from `astro/zod` instead of `astro:content`.
+- The stricter astro 7 compiler rejected HTML comments inside a `{cond ? (...) : (...)}`
+  expression in `BaseLayout.astro` and two stray `</div>` in `admin/authors.astro`; both are fixed.
+- Admin form posts: without `security.allowedDomains` astro 7 compares the `Origin` header with
+  `http://localhost:<PORT>` (astro 5: `http://localhost`). Behind a proxy set `security.allowedDomains`.
+
+### Steps for users of the starter when updating
+1. Use Node 22.23.4 or newer (Docker image `node:22-alpine` and CI `node-version: 22` already resolve to it).
+2. Take over `package.json`, `package-lock.json`, `postcss.config.cjs` and `astro.config.mjs`
+   (the `@astrojs/tailwind` import and integration are gone), then run `npm ci`.
+3. Own pages and layouts: replace `ViewTransitions` with `ClientRouter`, import `z` from
+   `astro/zod`, and remove invalid HTML such as unclosed or stray tags and HTML comments inside
+   `{...}` expressions; the astro 7 compiler no longer repairs them.
+4. Custom remark/rehype plugins in `astro.config.mjs` additionally need `@astrojs/markdown-remark`
+   (astro 7 renders .md/.mdx with Satteri by default). The starter itself uses none.
+5. Run `npm run build` and `node test/e2e.mjs`.
+
 ### Changed
 - The start page is the blog overview, titled from `SITE_NAME`/`site-config.json`,
   instead of a landing page for the template. About page, footer, JSON-LD publisher

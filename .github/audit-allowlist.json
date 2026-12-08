@@ -1,9 +1,1 @@
-{
-  "apps/astro": {
-    "GHSA-26w7-cxv4-gfx2": "astro, kritisch, gefixt ab 7.2.8. Nur mit Major-Upgrade (astro 5 auf 7) behebbar, Ablauf siehe CHANGELOG und PR 1409.",
-    "GHSA-2pvr-wf23-7pc7": "astro, hoch, gefixt ab 6.4.6. Nur mit Major-Upgrade behebbar.",
-    "GHSA-8hv8-536x-4wqp": "astro, hoch, gefixt ab 6.3.3. Nur mit Major-Upgrade behebbar.",
-    "GHSA-qh8j-hqjv-7m4x": "@astrojs/node, hoch, gefixt ab 11.1.3. Nur mit Major-Upgrade (Adapter 9 auf 11, braucht astro 6 oder höher) behebbar.",
-    "GHSA-mrhx-c7xc-m3w5": "zod, hoch, gefixt ab 4.6.6. astro 5 bringt zod 3 mit und braucht dessen API, ein Override auf 4 bricht den Build."
-  }
-}
+{}
