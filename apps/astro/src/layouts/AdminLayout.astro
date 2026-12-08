@@ -1,5 +1,4 @@
 ---
-import { ClientRouter } from 'astro:transitions';
 import { SITE_CONFIG } from '../data/site-config';
 import SEOHead from '../components/seo/SEOHead.astro';
 import ThemeToggle from '../components/common/ThemeToggle.astro';
@@ -41,7 +40,8 @@ const currentPath = Astro.url.pathname;
       noindex={true}
     />
     
-    <ClientRouter />
+    <!-- Card 1430: no client-side router; Astro's CSP does not support it, so
+         every admin link is a full page load. -->
     
     <!-- ANYCMS PATCH: no Google Analytics in the admin. It loaded without
          consent; public pages ask first (components/common/CookieConsent.astro). -->

@@ -81,6 +81,7 @@ const categories = categoriesData.map(cat => cat.name);
             ))}
           </select>
           <button
+            type="button"
             id="clear-filters"
             class="px-3 py-1.5 border border-border rounded text-sm hover:bg-surface transition-colors"
           >
@@ -130,7 +131,9 @@ const categories = categoriesData.map(cat => cat.name);
                 Edit
               </a>
               <button
-                onclick={`deletePost('${post.slug}', '${post.data.title.replace(/'/g, "\\'")}')`}
+                data-action="deletePost"
+                data-slug={post.slug}
+                data-title={encodeURIComponent(post.data.title)}
                 class="text-xs hover:text-red-500 transition-colors uppercase tracking-wider"
                 type="button"
               >
@@ -157,12 +160,15 @@ const categories = categoriesData.map(cat => cat.name);
         </p>
         <div class="flex gap-3 justify-end">
           <button
-            onclick="closeDeleteModal()"
+            type="button"
+            id="cancel-delete-btn"
+            data-action="closeDeleteModal"
             class="px-4 py-2 border border-border rounded hover:bg-background transition-colors"
           >
             Cancel
           </button>
           <button
+            type="button"
             id="confirm-delete-btn"
             class="px-4 py-2 bg-red-500 text-white rounded hover:bg-red-600 transition-colors"
           >
@@ -205,7 +211,12 @@ const categories = categoriesData.map(cat => cat.name);
     // Delete functionality
     let deleteSlug = '';
 
-    window.deletePost = function(slug: string, title: string) {
+    // Card 1430: no inline handlers (CSP). Buttons carry data-action and
+    // data-slug/data-title; one delegated listener dispatches. The title comes
+    // from a data attribute, so it never becomes JavaScript code.
+    let ausloeser: HTMLElement | null = null;
+
+    function deletePost(slug: string, title: string) {
       deleteSlug = slug;
       const modal = document.getElementById('delete-modal');
       const titleSpan = document.getElementById('delete-post-title');
@@ -213,16 +224,39 @@ const categories = categoriesData.map(cat => cat.name);
       if (modal && titleSpan) {
         titleSpan.textContent = title;
         modal.classList.remove('hidden');
+        document.getElementById('cancel-delete-btn')?.focus();
       }
     }
 
-    window.closeDeleteModal = function() {
+    function closeDeleteModal() {
       const modal = document.getElementById('delete-modal');
       if (modal) {
         modal.classList.add('hidden');
       }
       deleteSlug = '';
+      ausloeser?.focus();
+      ausloeser = null;
     }
+
+    document.addEventListener('click', (ereignis) => {
+      const ziel = (ereignis.target as Element | null)?.closest<HTMLElement>('[data-action]');
+      if (!ziel) return;
+      switch (ziel.dataset.action) {
+        case 'deletePost':
+          ausloeser = ziel;
+          // data-title is URI-encoded on the server, so no `<` reaches the markup.
+          deletePost(ziel.dataset.slug ?? '', decodeURIComponent(ziel.dataset.title ?? ''));
+          break;
+        case 'closeDeleteModal':
+          closeDeleteModal();
+          break;
+      }
+    });
+
+    document.addEventListener('keydown', (ereignis) => {
+      const modal = document.getElementById('delete-modal');
+      if (ereignis.key === 'Escape' && modal && !modal.classList.contains('hidden')) closeDeleteModal();
+    });
 
     // Confirm delete button
     const confirmDeleteBtn = document.getElementById('confirm-delete-btn');

@@ -87,7 +87,11 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
   with consent texts and a path outside `/admin`. Measuring therefore starts
   with the page view after "Allow statistics"; the page is not reloaded.
   Without a measurement id the policy never names Google. README: new section
-  "Content Security Policy (Astro)", cookie table extended.
+  "Content Security Policy (Astro)", cookie table extended. Admin: no inline
+  event handlers and no `define:vars` any more (buttons carry `data-action`,
+  one delegated listener per page; author data as an escaped JSON block, post
+  titles URI-encoded in `data-title`), no client-side router; dialogs close
+  with Escape and return focus.
 - Astro, consent and URLs (2026-12-08, card #1382): the consent prompt is
   shown only in the language of the page (German, English); on pages in other
   languages, or without a language, there is no prompt and no Google Analytics

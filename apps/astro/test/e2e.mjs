@@ -495,14 +495,53 @@ function datensatz(attribute = '') {
  */
 function ausfuehrbareInlineSkripte(html) {
   const skripte = [];
-  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-    const attribute = m[1];
+  for (const { attribute, code, index } of skriptElemente(html)) {
     if (/\ssrc\s*=/i.test(attribute)) continue;
     const typ = attribute.match(/\stype\s*=\s*["']?([^"'\s>]+)/i)?.[1]?.toLowerCase();
     if (typ && typ !== 'text/javascript' && typ !== 'module') continue;
-    skripte.push({ attribute, code: m[2], index: m.index, typ: typ ?? '' });
+    skripte.push({ attribute, code, index, typ: typ ?? '' });
   }
   return skripte;
+}
+
+/**
+ * Karte 1430: alle <script>-Elemente so, wie der Browser sie sieht. Läuft
+ * Tag für Tag durch das HTML, überspringt Kommentare und den Inhalt von
+ * script, style, textarea und title, und liest Attributwerte in
+ * Anführungszeichen als Ganzes. Ein `<script>` innerhalb eines Attributwerts
+ * (etwa `<meta content="…">` mit einem Beitragstitel) ist deshalb kein Skript.
+ */
+function skriptElemente(html) {
+  const ergebnis = [];
+  const klein = html.toLowerCase();
+  const TAG = /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/y;
+  let i = 0;
+  while ((i = html.indexOf('<', i)) >= 0) {
+    if (html.startsWith('<!--', i)) {
+      const ende = html.indexOf('-->', i + 4);
+      i = ende < 0 ? html.length : ende + 3;
+      continue;
+    }
+    TAG.lastIndex = i;
+    const m = TAG.exec(html);
+    if (!m) { i += 1; continue; }
+    const name = m[1].toLowerCase();
+    let weiter = TAG.lastIndex;
+    if (['script', 'style', 'textarea', 'title'].includes(name)) {
+      const schluss = klein.indexOf(`</${name}`, weiter);
+      const ende = schluss < 0 ? html.length : schluss;
+      if (name === 'script') ergebnis.push({ attribute: m[2], code: html.slice(weiter, ende), index: i });
+      weiter = ende;
+    }
+    i = weiter;
+  }
+  return ergebnis;
+}
+
+/** Selbsttest: ein <script> in einem Attributwert zählt nicht, eines im HTML schon. */
+function selbsttestSkriptElemente() {
+  const html = '<meta content="x </script><script>alert(1)</script>"><input value=\'<script>b()</script>\'><!-- <script>c()</script> --><script>d()</script>';
+  assert.deepEqual(skriptElemente(html).map((s) => s.code), ['d()'], `Selbsttest skriptElemente: ${JSON.stringify(skriptElemente(html))}`);
 }
 
 /**
@@ -1197,8 +1236,9 @@ function inlineSkripteGedeckt(html, kopf, SITE) {
     const hash = hashQuelle(s.code);
     if (!quellen.includes(hash)) befunde.push(`Inline-Skript ohne Hash in der Richtlinie: ${s.code.trim().slice(0, 60)}`);
   }
-  for (const m of html.matchAll(/<script\b[^>]*\ssrc\s*=\s*["']([^"']+)["']/gi)) {
-    if (new URL(m[1], SITE).origin !== new URL(SITE).origin) befunde.push(`<script src> von fremder Herkunft: ${m[1]}`);
+  for (const { attribute } of skriptElemente(html)) {
+    const src = attribute.match(/\ssrc\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (src && new URL(src, SITE).origin !== new URL(SITE).origin) befunde.push(`<script src> von fremder Herkunft: ${src}`);
   }
   for (const m of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try { JSON.parse(m[1]); } catch { befunde.push(`JSON-LD parst nicht: ${m[1].slice(0, 60)}`); }
@@ -1400,6 +1440,139 @@ async function pruefeCspMeilenstein1(SITE, lauf, { adminKeks, bedienung = false,
     }
   }
   return seiten;
+}
+
+// --- Karte 1430, Meilenstein 3: Admin ohne Inline-Handler --------------------
+
+/** K3.4: Titel und Autorname, die aus einem Attribut oder JSON-Block ausbrechen wollen. */
+const BOESER_NAME = "O'Brien </script><script>alert(1)</script>";
+
+/**
+ * K3.5: Befunde für data-action-Werte im HTML, die in keinem der Skripte der
+ * Seite als Zeichenkette vorkommen (der Knopf hätte keine Wirkung).
+ * `skripte`: Texte der Inline-Skripte und der eingebundenen Skripte.
+ */
+function aktionenVerdrahtet(html, skripte) {
+  const befunde = [];
+  const werte = new Set([...html.matchAll(/\sdata-(?:dblclick-)?action="([^"]+)"/g)].map((m) => m[1]));
+  for (const wert of werte) {
+    if (!skripte.some((s) => s.includes(`'${wert}'`) || s.includes(`"${wert}"`) || s.includes(`\`${wert}\``))) {
+      befunde.push(`data-action="${wert}" ohne Skript, das ihn auswertet`);
+    }
+  }
+  return befunde;
+}
+
+/** K3.5 Selbsttest: ein verwaister Wert fällt auf, ein verdrahteter nicht. */
+function selbsttestAktionenVerdrahtet() {
+  const html = '<button type="button" data-action="deletePost">x</button>';
+  assert.deepEqual(aktionenVerdrahtet(html, ["switch(a){case 'deletePost':}"]), [], 'k3.5: Selbsttest meldet einen verdrahteten Wert');
+  assert.equal(aktionenVerdrahtet(html, ["switch(a){case 'editPost':}"]).length, 1, 'k3.5: Selbsttest erkennt den verwaisten Wert nicht');
+}
+
+/**
+ * K3.6: Befunde zur Tastaturbedienung. Jedes Element mit data-action ist
+ * <button>, <a href>, <input>, <select> oder <summary>, hat sichtbaren Text
+ * oder aria-label; jeder dieser <button> hat type, submit nur im <form>.
+ * Kein data-astro-reload, kein data-astro-transition.
+ */
+function aktionenTastaturbedienbar(html) {
+  const befunde = [];
+  const ohneInhalt = html.replace(/(<(script|style)\b[^>]*>)[\s\S]*?(<\/\2>)/gi, '$1$3');
+  for (const m of ohneInhalt.matchAll(/<([a-z][a-z0-9-]*)\b([^>]*\sdata-action="[^"]*"[^>]*)>/gi)) {
+    const [tag, name, attribute] = [m[0], m[1].toLowerCase(), m[2]];
+    const erlaubt = name === 'button' || name === 'input' || name === 'select' || name === 'summary' || (name === 'a' && /\shref=/.test(attribute));
+    if (!erlaubt) befunde.push(`<${name}> mit data-action ist per Tastatur nicht bedienbar: ${tag.slice(0, 80)}`);
+    if (name === 'button') {
+      const typ = attribute.match(/\stype="([^"]*)"/)?.[1];
+      if (!typ) befunde.push(`<button> ohne type: ${tag.slice(0, 80)}`);
+      if (typ === 'submit') {
+        const davor = ohneInhalt.slice(0, m.index);
+        if (davor.lastIndexOf('<form') <= davor.lastIndexOf('</form')) befunde.push(`type="submit" außerhalb eines <form>: ${tag.slice(0, 80)}`);
+      }
+    }
+    if (!/\saria-label="[^"]+"/.test(attribute) && name !== 'input' && name !== 'select') {
+      const ende = ohneInhalt.indexOf(`</${name}>`, m.index);
+      const inhalt = ende > 0 ? ohneInhalt.slice(m.index + tag.length, ende) : '';
+      const text = inhalt.replace(/<svg\b[\s\S]*?<\/svg>/gi, '').replace(/<[^>]+>/g, '').trim();
+      if (!text) befunde.push(`ohne sichtbaren Text und ohne aria-label: ${tag.slice(0, 80)}`);
+    }
+  }
+  if (/\sdata-astro-reload\b|\sdata-astro-transition/.test(ohneInhalt)) befunde.push('data-astro-reload oder data-astro-transition im Admin-HTML');
+  return befunde;
+}
+
+/** K3.6 Selbsttest mit den Fällen aus dem Vertrag. */
+function selbsttestTastatur() {
+  assert.deepEqual(aktionenTastaturbedienbar('<button type="button" data-action="deletePost">Delete</button>'), [], 'k3.6: Selbsttest meldet einen guten Knopf');
+  for (const fragment of [
+    '<div data-action="deletePost">Delete</div>',
+    '<span data-action="switchTab">Tab</span>',
+    '<button type="button" data-action="close"><svg><path/></svg></button>',
+    '<form><button data-action="save">Save</button></form>',
+  ]) {
+    assert.ok(aktionenTastaturbedienbar(fragment).length > 0, `k3.6: Selbsttest erkennt ${fragment} nicht`);
+  }
+}
+
+/**
+ * Meilenstein 3 im Lauf `ohneDaten`: die zehn Admin-Seiten aus K3.2 mit
+ * Sitzung, mit und ohne Cookie anycms-consent=granted. Header nach K1.2,
+ * HTML nach K1.3, Theme-Skript (K1.6), Verdrahtung (K3.5), Tastatur (K3.6)
+ * und der böse Titel bzw. Autorname (K3.4).
+ */
+async function pruefeAdminMeilenstein3(SITE, adminKeks, slug) {
+  selbsttestAktionenVerdrahtet();
+  selbsttestTastatur();
+  selbsttestSkriptElemente();
+  const pfade = ['/admin', '/admin/posts', '/admin/new', `/admin/edit/${slug}`, '/admin/images', '/admin/authors',
+    '/admin/categories', '/admin/tags', '/admin/comments', '/admin/settings'];
+  const skriptCache = new Map();
+  for (const pfad of pfade) {
+    for (const zustimmung of [false, true]) {
+      const Cookie = zustimmung ? `${adminKeks}; anycms-consent=granted` : adminKeks;
+      const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: { Cookie } });
+      const fall = `${pfad}${zustimmung ? ' mit Cookie granted' : ''}`;
+      assert.equal(antwort.status, 200, `k3.2: ${fall} ergab ${antwort.status}`);
+      const kopf = cspKopf(antwort, `k3.2 ${fall}`);
+      const html = await antwort.text();
+      assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: false }), [], `k3.2: ${fall}: ${kopf}`);
+      assert.deepEqual(inlineSkripteGedeckt(html, kopf, SITE), [], `k3.2: ${fall}`);
+      if (zustimmung) continue;
+      pruefeThemeVorRender(html, `k1.6 ${pfad}`);
+      // K3.5: Inline-Skripte und eingebundene Skripte gleicher Herkunft, einzeln abgerufen.
+      const skripte = ausfuehrbareInlineSkripte(html).map((s) => s.code);
+      for (const m of html.matchAll(/<script\b[^>]*\ssrc="([^"]+)"/g)) {
+        const url = new URL(m[1], SITE);
+        if (url.origin !== SITE) continue;
+        if (!skriptCache.has(url.href)) skriptCache.set(url.href, await (await fetch(url)).text());
+        skripte.push(skriptCache.get(url.href));
+      }
+      assert.deepEqual(aktionenVerdrahtet(html, skripte), [], `k3.5: ${pfad}`);
+      assert.deepEqual(aktionenTastaturbedienbar(html), [], `k3.6: ${pfad}`);
+      // K3.4: kein ausführbares eingeschleustes Skript (auf allen Seiten, über
+      // skriptElemente in inlineSkripteGedeckt oben), auf /admin/posts und
+      // /admin/authors auch kein <script>alert(1) im Text: Name nur maskiert.
+      assert.ok(!ausfuehrbareInlineSkripte(html).some((s) => s.code.includes('alert(1)')), `k3.4: ${pfad} führt alert(1) aus Titel oder Autorname aus`);
+      if (pfad === '/admin/posts' || pfad === '/admin/authors') {
+        assert.doesNotMatch(html, /<script>alert\(1\)/, `k3.4: ${pfad} enthält <script>alert(1) aus Titel oder Autorname`);
+      }
+      if (pfad === '/admin/posts') {
+        const knopf = html.match(/<button\b[^>]*data-action="deletePost"[^>]*>/)?.[0] ?? '';
+        const titel = datensatz(knopf).title ?? '';
+        assert.doesNotMatch(titel, /[<>]/, `k3.4: /admin/posts: Titel unmaskiert im data-Attribut: ${titel}`);
+        // Das Skript dekodiert mit decodeURIComponent; das Ergebnis ist der Titel, nicht doppelt maskiert.
+        assert.match(knopf, /data-title="[^"]*"/, 'k3.4: /admin/posts: Lösch-Knopf ohne data-title');
+        assert.equal(decodeURIComponent(titel), BOESER_NAME, 'k3.4: Lösch-Dialog bekäme den Titel nicht unverändert (doppelt maskiert)');
+      }
+      if (pfad === '/admin/authors') {
+        const block = html.match(/<script type="application\/json" id="authors-data">([\s\S]*?)<\/script>/)?.[1];
+        assert.ok(block, 'k3.4: /admin/authors ohne JSON-Block authors-data');
+        assert.doesNotMatch(block, /</, 'k3.4: JSON-Block enthält ein unmaskiertes <');
+        assert.ok(JSON.parse(block).some((a) => a.name === BOESER_NAME), 'k3.4: Autorname im JSON-Block nicht unverändert lesbar');
+      }
+    }
+  }
 }
 
 /**
@@ -2472,6 +2645,16 @@ async function ohneDaten(PORT) {
     await mkdir(path.dirname(quelle), { recursive: true });
     const platzhalter = '// darf sich nicht ändern';
     await writeFile(quelle, platzhalter);
+    // Karte 1430 K3.4: ein Entwurf (öffentlich unsichtbar) und ein Autor mit
+    // einem Namen, der aus Attribut oder JSON ausbrechen will.
+    await mkdir(path.join(ordner, 'public/data/posts'), { recursive: true });
+    await writeFile(path.join(ordner, 'public/data/posts/obrien.mdx'), [
+      '---', `title: ${JSON.stringify(BOESER_NAME)}`, 'description: "Entwurf für den Admin-Test"',
+      'publishDate: 2026-12-01T00:00:00.000Z', 'author: "admin"', 'category: "Test"', 'tags: []', 'draft: true', '---', '', 'Text.', '',
+    ].join('\n'));
+    await mkdir(path.join(ordner, 'public/data/authors'), { recursive: true });
+    await writeFile(path.join(ordner, 'public/data/authors/authors.json'),
+      JSON.stringify({ authors: [{ id: 'admin', name: 'Admin', bio: '' }, { id: 'obrien', name: BOESER_NAME, email: 'o@example.com', bio: '' }] }));
 
     const env = {
       ...process.env,
@@ -2536,6 +2719,8 @@ async function ohneDaten(PORT) {
       cwd: ordner,
       env,
     });
+    // Karte 1430, Meilenstein 3: Admin-Seiten mit Sitzung, auch mit Cookie granted.
+    await pruefeAdminMeilenstein3(SITE, keks, 'obrien');
     const speichern = await fetch(`${SITE}/api/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: keks },
