@@ -320,6 +320,9 @@ Without `SITE_URL` (local `npm run dev`, `npm run preview`,
 started with `SITE_URL` still answers 403 behind a proxy; the server logs
 `SITE_URL (...) war beim Build nicht gesetzt` at the first request.
 Fix: set `SITE_URL` for the build and deploy again.
+Use the public scheme in `SITE_URL` (`https://…` behind an HTTPS proxy): an
+`http://` value only trusts `http`. A `SITE_URL` with a wildcard (`*`) is
+ignored, so nothing extra is trusted.
 
 **Security checklist:**
 - Use a strong admin password (16+ characters)

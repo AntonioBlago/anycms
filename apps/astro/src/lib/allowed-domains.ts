@@ -19,6 +19,8 @@ export type AllowedDomain = { protocol: string; hostname: string; port?: string 
 export function originOf(raw: string | undefined): string {
   try {
     const url = new URL((raw ?? '').trim());
+    // Platzhalter wie *.example.org würde Astro als Muster lesen: dann lieber gar nichts erlauben.
+    if (url.hostname.includes('*')) return '';
     return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : '';
   } catch {
     return '';
