@@ -1,0 +1,301 @@
+/**
+ * ANYCMS PATCH (card 1430): Content Security Policy for the Astro template.
+ *
+ * Astro's built-in `security.csp` (astro.config.mjs) sends the policy as a
+ * response header and hashes the scripts and styles Astro bundles itself. It
+ * does not hash `is:inline` scripts. The template's three classic inline
+ * scripts (theme before first paint, theme toggle, consent) therefore live
+ * here as constants: the layouts render exactly these strings with
+ * `set:html`, and the config hashes exactly the same strings. One source, so
+ * the hash cannot drift from the script, and no hash string sits in the repo.
+ *
+ * Server values reach a script as a `data-` attribute on the tag (read via
+ * `document.currentScript.dataset`), never by templating them into the code:
+ * the script text, and so its hash, stays the same for every page and site.
+ */
+import { createHash } from 'node:crypto';
+import { GA_MEASUREMENT_ID, SITE_CONFIG } from '../data/site-config.ts';
+import { getConsentTexts, seitenSprache } from '../config/i18n.ts';
+
+/**
+ * Sets the class `dark` on <html> before the first paint. Classic inline
+ * script at the top of <head> (never `type="module"`, which would run after
+ * rendering and flash). Stored `dark` or `light` wins; without a stored value
+ * the system setting decides. Blocked storage leaves the page light.
+ */
+export const THEME_SKRIPT = `(function () {
+  var dunkel = false;
+  try {
+    var gespeichert = window.localStorage.getItem('theme');
+    dunkel = gespeichert ? gespeichert === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+  } catch (e) { /* storage blocked: stay light */ }
+  if (dunkel) document.documentElement.classList.add('dark');
+})();`;
+
+/**
+ * Wires #theme-toggle: toggles `dark` on <html> and stores the new value under
+ * `theme`. Re-wires after a client-side page swap (astro:after-swap).
+ */
+export const THEME_SCHALTER_SKRIPT = `(function () {
+  function einrichten() {
+    var schalter = document.getElementById('theme-toggle');
+    if (!schalter || schalter.dataset.themeBereit) return;
+    schalter.dataset.themeBereit = '1';
+    schalter.addEventListener('click', function () {
+      var dunkel = !document.documentElement.classList.contains('dark');
+      if (dunkel) document.documentElement.classList.add('dark');
+      else document.documentElement.classList.remove('dark');
+      try { window.localStorage.setItem('theme', dunkel ? 'dark' : 'light'); } catch (e) { /* storage blocked */ }
+    });
+  }
+  einrichten();
+  document.addEventListener('astro:after-swap', einrichten);
+})();`;
+
+/**
+ * Google Analytics only after consent (cards #15, 1382 and 1430). The
+ * measurement id comes from `data-ga-id` on the script tag. `data-ga-frei` is
+ * set only when this response's CSP allows the Google hosts (gaFreigabe
+ * below); without it the script never inserts gtag.js, because the browser
+ * would block it. The stored choice is mirrored into the cookie
+ * `anycms-consent` so the server can send the matching CSP with the next
+ * page view; see components/common/CookieConsent.astro.
+ */
+export const EINWILLIGUNG_SKRIPT = `(function () {
+  var daten = document.currentScript && document.currentScript.dataset ? document.currentScript.dataset : {};
+  var gaId = daten.gaId || '';
+  var frei = daten.gaFrei !== undefined;
+  var SCHLUESSEL = 'anycms-consent';
+  var banner = document.getElementById('consent-banner');
+  if (!gaId || !banner) return;
+  var geladen = false;   // gtag.js inserted on this page
+  var erlaubt = false;   // gtag() may write to the dataLayer
+  var ausloeser = null;  // footer button that opened the prompt
+
+  function lesen() {
+    try { return window.localStorage.getItem(SCHLUESSEL); } catch (e) { return null; }
+  }
+
+  function speichern(wert) {
+    try { window.localStorage.setItem(SCHLUESSEL, wert); } catch (e) { /* storage blocked: this page only */ }
+  }
+
+  // Mirrors the stored choice into a host-only cookie (card 1430). Only
+  // granted or denied; without a readable choice the cookie goes (fail closed).
+  function spiegeln() {
+    var stand = lesen();
+    if (stand === 'granted' || stand === 'denied') {
+      document.cookie = SCHLUESSEL + '=' + stand + '; path=/; max-age=31536000; samesite=lax' +
+        (location.protocol === 'https:' ? '; secure' : '');
+    } else {
+      document.cookie = SCHLUESSEL + '=; path=/; max-age=0; samesite=lax';
+    }
+  }
+
+  function senden() { window.dataLayer.push(arguments); }
+
+  // Every consent entry denies the advertising signals; the prompt only
+  // offers statistics.
+  function zustimmung(art, analytics) {
+    senden('consent', art, {
+      ad_storage: 'denied',
+      ad_user_data: 'denied',
+      ad_personalization: 'denied',
+      analytics_storage: analytics
+    });
+  }
+
+  // Exactly one gtag.js per page, even on a double click. After a
+  // withdrawal on the same page, consent turns measuring back on.
+  function laden() {
+    window['ga-disable-' + gaId] = false;
+    if (erlaubt) return;
+    erlaubt = true;
+    if (geladen) { zustimmung('update', 'granted'); return; }
+    geladen = true;
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = function () { if (erlaubt) window.dataLayer.push(arguments); };
+    zustimmung('default', 'granted');
+    senden('js', new Date());
+    senden('config', gaId);
+    var tag = document.createElement('script');
+    tag.async = true;
+    tag.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(gaId);
+    document.head.appendChild(tag);
+  }
+
+  // GA sets _ga and _ga_<ID> on the highest possible domain and may use
+  // its own cookie path, so delete for every path prefix of this page,
+  // host-only and for every parent domain up to (not including) the TLD.
+  function cookiesLoeschen() {
+    var host = location.hostname;
+    var domains = [''];
+    if (/[a-z]/i.test(host) && host.indexOf(':') < 0) {
+      var teile = host.split('.');
+      for (var i = 0; i < teile.length - 1; i++) domains.push('; domain=.' + teile.slice(i).join('.'));
+    }
+    var pfade = ['/'];
+    var segmente = location.pathname.split('/').filter(Boolean);
+    for (var j = 1; j <= segmente.length; j++) pfade.push('/' + segmente.slice(0, j).join('/'));
+    document.cookie.split(';').forEach(function (eintrag) {
+      var name = eintrag.split('=')[0].trim();
+      if (name !== '_ga' && name.indexOf('_ga_') !== 0) return;
+      pfade.forEach(function (pfad) {
+        domains.forEach(function (domain) {
+          document.cookie = name + '=; Max-Age=0; path=' + pfad + domain;
+        });
+      });
+    });
+  }
+
+  function schliessen() {
+    banner.hidden = true;
+    var ziel = ausloeser;
+    ausloeser = null;
+    if (ziel && ziel.focus) ziel.focus();
+  }
+
+  function entscheiden(wert) {
+    if (wert !== 'granted' && wert !== 'denied') return;
+    speichern(wert);
+    spiegeln();
+    // Without data-ga-frei this page's CSP blocks gtag.js: measuring starts
+    // with the next page view, no reload.
+    if (wert === 'granted') { if (frei) laden(); }
+    else {
+      if (erlaubt) zustimmung('update', 'denied');
+      erlaubt = false;
+      window['ga-disable-' + gaId] = true;
+      cookiesLoeschen();
+    }
+    schliessen();
+  }
+
+  var stand = lesen();
+  spiegeln();
+  if (stand === 'granted') { if (frei) laden(); }
+  else {
+    // Without a stored choice, GA cookies from before (an older version
+    // of this site, another tool) go as well.
+    if (stand !== 'denied') { cookiesLoeschen(); banner.hidden = false; }
+  }
+
+  document.addEventListener('click', function (ereignis) {
+    var ziel = ereignis.target && ereignis.target.closest
+      ? ereignis.target.closest('[data-consent-choice],[data-consent-open]')
+      : null;
+    if (!ziel) return;
+    if (ziel.hasAttribute('data-consent-open')) {
+      ausloeser = ziel;
+      banner.hidden = false;
+      banner.focus();
+      return;
+    }
+    entscheiden(ziel.getAttribute('data-consent-choice'));
+  });
+
+  document.addEventListener('keydown', function (ereignis) {
+    if (ereignis.key !== 'Escape' || banner.hidden) return;
+    schliessen();
+  });
+})();`;
+
+/** CSP hash source (without quotes) of a script text, as Astro expects it. */
+export function skriptHash(text: string): string {
+  return `sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}`;
+}
+
+/** Hashes of every inline script the template renders itself. */
+export const INLINE_SKRIPT_HASHES: string[] = [THEME_SKRIPT, THEME_SCHALTER_SKRIPT, EINWILLIGUNG_SKRIPT].map(skriptHash);
+
+/**
+ * `security.csp` for astro.config.mjs. Strict base policy: scripts only from
+ * this origin plus the hashes above, no 'unsafe-inline', no host. Styles keep
+ * 'unsafe-inline' (style attributes, Shiki); Astro then leaves out style
+ * hashes, which would switch 'unsafe-inline' off in the browser.
+ * `default-src`, `img-src`, `frame-src` and `media-src` stay unset so images
+ * and embeds in posts keep loading.
+ */
+export const CSP_KONFIGURATION = {
+  algorithm: 'SHA-256' as const,
+  directives: [
+    "object-src 'none'",
+    "base-uri 'self'",
+    "connect-src 'self'",
+  ],
+  scriptDirective: {
+    resources: ["'self'"],
+    hashes: INLINE_SKRIPT_HASHES as `sha256-${string}`[],
+  },
+  styleDirective: {
+    resources: ["'self'", "'unsafe-inline'"],
+  },
+};
+
+/**
+ * Card 1430: hosts the Google tag (gtag.js, GA4) needs, after Google's CSP
+ * guide for the Google tag. Only in a response whose request carries consent
+ * (gaFreigabe). `img-src` stays unset (unrestricted, so post images keep
+ * loading); setting it here would restrict every image to these hosts.
+ */
+export const GOOGLE_SKRIPT_HOSTS = ['https://*.googletagmanager.com'];
+export const GOOGLE_VERBINDUNG_HOSTS = [
+  'https://*.google-analytics.com',
+  'https://*.analytics.google.com',
+  'https://*.googletagmanager.com',
+];
+
+/** Name of the cookie that mirrors the stored consent (card 1430). */
+export const CONSENT_KEKS = 'anycms-consent';
+
+/** Key in Astro.locals / context.locals for the result of gaFreigabe. */
+export const GA_FREI_LOCAL = 'anycmsGaFrei';
+
+/**
+ * The one rule for the Google release in the CSP (card 1430). True only when
+ * all four hold: a measurement id is set (read at server start), the page
+ * language has consent texts, the path is not /admin or below, and the
+ * request cookie `anycms-consent` is exactly `granted` (already URI-decoded).
+ */
+export function gaFreigabe(
+  pfad: string,
+  keks: string | undefined,
+  gaId: string = GA_MEASUREMENT_ID,
+  locale: string | undefined = SITE_CONFIG.locale,
+): boolean {
+  if (!gaId) return false;
+  const klein = pfad.toLowerCase();
+  if (klein === '/admin' || klein.startsWith('/admin/')) return false;
+  if (keks !== 'granted') return false;
+  return getConsentTexts(seitenSprache(pfad, locale), gaId) !== null;
+}
+
+/**
+ * Adds the Google hosts to a policy Astro has built: appended to `script-src`
+ * (and `script-src-elem`, if present) and to `connect-src`. Everything else,
+ * including 'self' and the hashes, stays as it is. A directive that is
+ * missing is not created, so the result is never looser than intended.
+ *
+ * Why not `context.csp`: in Astro 7.4 the per-request CSP state only exists
+ * once the page renders; `context.csp.insert…` called in the middleware
+ * before `next()` is silently dropped, and the layout runs too late for a
+ * streamed header. So the middleware applies this to the finished header.
+ */
+export function richtlinieMitFreigabe(kopf: string): string {
+  const zusatz: Record<string, string[]> = {
+    'script-src': GOOGLE_SKRIPT_HOSTS,
+    'script-src-elem': GOOGLE_SKRIPT_HOSTS,
+    'connect-src': GOOGLE_VERBINDUNG_HOSTS,
+  };
+  return kopf
+    .split(';')
+    .map((teil) => {
+      const quellen = teil.trim().split(/\s+/).filter(Boolean);
+      const name = quellen[0]?.toLowerCase();
+      if (!name || !zusatz[name]) return teil.trim();
+      const neu = zusatz[name].filter((host) => !quellen.includes(host));
+      return [...quellen, ...neu].join(' ');
+    })
+    .filter(Boolean)
+    .join('; ');
+}

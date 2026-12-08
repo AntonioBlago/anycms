@@ -6,6 +6,7 @@ import SEOHead from '../components/seo/SEOHead.astro';
 import ThemeToggle from '../components/common/ThemeToggle.astro';
 import LanguageSwitcher from '../components/common/LanguageSwitcher.astro';
 import StructuredData from '../components/StructuredData.astro';
+import { THEME_SKRIPT } from '../lib/csp';
 import SearchModal from '../components/search/SearchModal.astro';
 import '../assets/styles/global.css';
 
@@ -81,6 +82,9 @@ const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Dark mode before the first paint: classic inline script, hashed in the
+         CSP (src/lib/csp.ts). Stays above every stylesheet. -->
+    <script is:inline set:html={THEME_SKRIPT} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="generator" content={Astro.generator} />
 
@@ -118,23 +122,6 @@ const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
       image={ogImage}
       url={Astro.url.toString()}
     />
-
-    <!-- Dark mode script -->
-    <script is:inline>
-      const theme = (() => {
-        if (typeof localStorage !== 'undefined' && localStorage.getItem('theme')) {
-          return localStorage.getItem('theme');
-        }
-        if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-          return 'dark';
-        }
-        return 'light';
-      })();
-      
-      if (theme === 'dark') {
-        document.documentElement.classList.add('dark');
-      }
-    </script>
   </head>
   <body>
     <!-- Floating Theme Toggle and Language Switcher -->

@@ -1,6 +1,7 @@
 import { defineMiddleware } from 'astro:middleware';
 import { isValidSession } from './lib/session';
 import { originOf } from './lib/allowed-domains';
+import { CONSENT_KEKS, GA_FREI_LOCAL, gaFreigabe, richtlinieMitFreigabe } from './lib/csp';
 
 // Astro erlaubt Proxy-Header nur für die Domain, die beim Build in SITE_URL stand.
 // Weicht SITE_URL zur Laufzeit davon ab, scheitern Formular-POSTs (Admin-Login)
@@ -28,6 +29,16 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
   }
 
+  // Card 1430: Google hosts in this response's CSP only with consent. One
+  // rule (gaFreigabe), decided before next() so CookieConsent.astro reads the
+  // same result from locals (data-ga-frei); applied to the header Astro has
+  // built (see richtlinieMitFreigabe for why not context.csp).
+  const frei = gaFreigabe(url.pathname, context.cookies.get(CONSENT_KEKS)?.value);
+  (context.locals as Record<string, unknown>)[GA_FREI_LOCAL] = frei;
+
   // Continue with the request
-  return next();
+  const antwort = await next();
+  const kopf = antwort.headers.get('content-security-policy');
+  if (frei && kopf) antwort.headers.set('content-security-policy', richtlinieMitFreigabe(kopf));
+  return antwort;
 });

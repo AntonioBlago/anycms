@@ -132,7 +132,7 @@ const ogImage = parseFrontmatterField('ogImage');
             placeholder="Enter title here..."
             class="w-full text-4xl font-bold bg-transparent border-0 outline-none focus:ring-0 placeholder-text-muted/30 px-0 mb-6 resize-none overflow-hidden"
             rows="1"
-            oninput="this.style.height = 'auto'; this.style.height = this.scrollHeight + 'px'"
+            data-autosize="fit"
           >{post.data.title}</textarea>
         </div>
         
@@ -146,8 +146,10 @@ const ogImage = parseFrontmatterField('ogImage');
               placeholder="Write your post content here... (Markdown/MDX supported)"
               class="w-full bg-transparent border-0 outline-none font-mono text-sm placeholder-text-muted/30 px-0 resize-none flex-1"
               style="overflow-y: auto;"
-              oninput="window.autoExpandTextarea(this)"
-              ondblclick="window.openImagePicker('content', 'content')"
+              data-autosize="expand"
+              data-dblclick-action="openImagePicker"
+              data-target="content"
+              data-picker-type="content"
             >{actualContent}</textarea>
           </div>
           
@@ -228,7 +230,7 @@ const ogImage = parseFrontmatterField('ogImage');
                     <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity rounded-lg flex items-center justify-center">
                       <button
                         type="button"
-                        onclick="window.openImagePicker('heroImage', 'hero')"
+                        data-action="openImagePicker" data-target="heroImage" data-picker-type="hero"
                         class="px-3 py-1.5 bg-white text-black rounded text-sm font-medium"
                       >
                         Change Image
@@ -239,7 +241,7 @@ const ogImage = parseFrontmatterField('ogImage');
                   <button
                     id="heroImageButton"
                     type="button"
-                    onclick="window.openImagePicker('heroImage', 'hero')"
+                    data-action="openImagePicker" data-target="heroImage" data-picker-type="hero"
                     class="w-full aspect-video border-2 border-dashed border-border/50 rounded-lg hover:border-text transition-colors flex flex-col items-center justify-center bg-background/50">
                     <svg class="w-6 h-6 mb-1 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
@@ -299,7 +301,7 @@ const ogImage = parseFrontmatterField('ogImage');
             <h3 class="font-semibold">SEO Settings</h3>
             <button
               type="button"
-              onclick="analyzeSEO()"
+              data-action="analyzeSEO"
               class="px-3 py-1 bg-text text-background rounded text-xs font-medium hover:opacity-90 transition-opacity"
             >
               Analyze SEO
@@ -355,7 +357,8 @@ const ogImage = parseFrontmatterField('ogImage');
                 value={post.data.seoTitle || post.data.title}
                 class="w-full bg-background/50 border border-border/50 rounded-lg px-3 py-2 text-sm"
                 placeholder="Leave empty to use post title"
-                oninput="updateCharCount('seo-title', 'title-count', 60)"
+                data-char-count="title-count"
+                data-char-max="60"
               />
               <p class="text-xs text-text-muted mt-1">Title for search engines (<span id="title-count">0</span>/60 chars)</p>
             </div>
@@ -367,7 +370,8 @@ const ogImage = parseFrontmatterField('ogImage');
                 rows="2"
                 class="w-full bg-background/50 border border-border/50 rounded-lg px-3 py-2 text-sm"
                 placeholder="Leave empty to use post description"
-                oninput="updateCharCount('seo-desc', 'desc-count', 160)"
+                data-char-count="desc-count"
+                data-char-max="160"
               >{post.data.seoDescription || post.data.description}</textarea>
               <p class="text-xs text-text-muted mt-1">Meta description (<span id="desc-count">0</span>/160 chars)</p>
             </div>
@@ -483,7 +487,7 @@ const ogImage = parseFrontmatterField('ogImage');
   
   <script>
     // Make functions globally available
-    window.autoExpandTextarea = function(textarea) {
+    function autoExpandTextarea(textarea: HTMLTextAreaElement) {
       // Set minimum height to fill the viewport
       const minHeight = window.innerHeight - textarea.getBoundingClientRect().top - 100;
       textarea.style.height = 'auto';
@@ -494,8 +498,8 @@ const ogImage = parseFrontmatterField('ogImage');
     // Initialize on page load
     document.addEventListener('DOMContentLoaded', () => {
       // Initialize character counts
-      window.updateCharCount('seo-title', 'title-count', 60);
-      window.updateCharCount('seo-desc', 'desc-count', 160);
+      updateCharCount('seo-title', 'title-count', 60);
+      updateCharCount('seo-desc', 'desc-count', 160);
       
       // Auto-expand title on load
       const titleTextarea = document.getElementById('title');
@@ -507,7 +511,7 @@ const ogImage = parseFrontmatterField('ogImage');
       // Auto-expand content on load
       const contentTextarea = document.getElementById('content');
       if (contentTextarea) {
-        window.autoExpandTextarea(contentTextarea);
+        autoExpandTextarea(contentTextarea as HTMLTextAreaElement);
       }
       
       // Watch for changes to heroImage input and update preview
@@ -547,7 +551,7 @@ const ogImage = parseFrontmatterField('ogImage');
             <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity rounded-lg flex items-center justify-center">
               <button
                 type="button"
-                onclick="window.openImagePicker('heroImage', 'hero')"
+                data-action="openImagePicker" data-target="heroImage" data-picker-type="hero"
                 class="px-3 py-1.5 bg-white text-black rounded text-sm font-medium"
               >
                 Change Image
@@ -560,7 +564,7 @@ const ogImage = parseFrontmatterField('ogImage');
           <button
             id="heroImageButton"
             type="button"
-            onclick="window.openImagePicker('heroImage', 'hero')"
+            data-action="openImagePicker" data-target="heroImage" data-picker-type="hero"
             class="w-full aspect-video border-2 border-dashed border-border/50 rounded-lg hover:border-text transition-colors flex flex-col items-center justify-center bg-background/50">
             <svg class="w-6 h-6 mb-1 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
@@ -573,6 +577,25 @@ const ogImage = parseFrontmatterField('ogImage');
     
     // Make it globally available
     window.updateHeroImagePreview = updateHeroImagePreview;
+
+    // Card 1430: no inline handlers (CSP). Delegated listeners for the
+    // data-action buttons, the auto-growing text areas (data-autosize) and
+    // the SEO character counters (data-char-count, data-char-max).
+    document.addEventListener('click', (ereignis) => {
+      const ziel = (ereignis.target as Element | null)?.closest<HTMLElement>('[data-action]');
+      if (ziel?.dataset.action === 'analyzeSEO') analyzeSEO();
+    });
+
+    document.addEventListener('input', (ereignis) => {
+      const feld = ereignis.target as HTMLElement | null;
+      if (!feld) return;
+      if (feld instanceof HTMLTextAreaElement && feld.dataset.autosize === 'expand') autoExpandTextarea(feld);
+      else if (feld instanceof HTMLTextAreaElement && feld.dataset.autosize === 'fit') {
+        feld.style.height = 'auto';
+        feld.style.height = feld.scrollHeight + 'px';
+      }
+      if (feld.id && feld.dataset.charCount) updateCharCount(feld.id, feld.dataset.charCount, Number(feld.dataset.charMax));
+    });
     
     
     window.togglePreview = function() {
@@ -625,7 +648,7 @@ const ogImage = parseFrontmatterField('ogImage');
     }
     
     // Update character count
-    window.updateCharCount = function(inputId, countId, maxChars) {
+    function updateCharCount(inputId: string, countId: string, maxChars: number) {
       const input = document.getElementById(inputId) as HTMLInputElement | HTMLTextAreaElement;
       const countEl = document.getElementById(countId);
       if (input && countEl) {
@@ -640,7 +663,7 @@ const ogImage = parseFrontmatterField('ogImage');
     }
     
     // Advanced SEO Analysis
-    window.analyzeSEO = function() {
+    function analyzeSEO() {
       const title = (document.getElementById('title') as HTMLInputElement)?.value || '';
       const content = (document.getElementById('content') as HTMLTextAreaElement)?.value || '';
       const seoTitle = (document.getElementById('seo-title') as HTMLInputElement)?.value || title;
