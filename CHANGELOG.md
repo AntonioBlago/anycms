@@ -117,7 +117,10 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
   Inter as woff2 in the subsets latin and latin-ext, SIL Open Font License in
   `public/fonts/OFL.txt`). Before, every page load sent the visitor's IP
   address to Google Fonts before any consent. Same font names, same look; no
-  new dependency. The Next.js and Flask starters never loaded a font CDN.
+  new dependency. The Next.js and Flask starters never loaded a font CDN
+  (card #1408: the end-to-end test now also checks the build output, umlauts
+  in the font files, the preload and foreign CSS targets; CI step "Keine
+  Font-CDN in den Startern").
 - Astro: Google Analytics loads only after consent in a small prompt of its
   own (statistics yes or no, choice in localStorage, "Cookie settings" in the
   footer withdraws and deletes `_ga` and `_ga_<ID>`); without a measurement id

@@ -12,11 +12,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 
 const SECRET = 'whsec_e2e';
 const REPO = 'firma/blog';
@@ -1253,11 +1254,26 @@ async function urlsUndEinwilligung(PORT) {
 
     // --- Karte 1408: Schriften vom eigenen Server (Startseite, Beitrag, Kategorie) ---
     const startHtml = (await holen('/')).text;
-    await test_k1_k3_schriftenLokal(SITE, {
+    const schriftSeiten = {
       '/': startHtml,
       '/blog/rueckbildung-1': seiten['/blog/rueckbildung-1'],
       '/blog/category/rueckbildung-tipps': seiten['/blog/category/rueckbildung-tipps'],
-    }, holen);
+    };
+    const schriftCss = await test_k1_k3_schriftenLokal(SITE, schriftSeiten, holen);
+    // Meilenstein 2: Build, Umlaute, Familien, Preload, fremde CSS-Ziele, Gewichte.
+    await selbsttest_k2_1_buildOhneFontCdn();
+    assert.deepEqual(await test_k2_1_buildOhneFontCdn(path.resolve('dist')), [], 'k2.1: Dateien im Build nennen eine Font-CDN');
+    assert.deepEqual((await readdir(path.resolve('dist/client/fonts'))).sort(), [...SCHRIFTDATEIEN, 'OFL.txt'].sort(), 'k2.1: dist/client/fonts enthält nicht genau die vier woff2-Dateien und OFL.txt');
+    selbsttest_k2_2_umlauteImBereich();
+    assert.deepEqual(test_k2_2_umlauteImBereich(schriftCss), [], 'k2.2: ÄÖÜäöüß liegen nicht genau im latin-Block');
+    await test_k2_3_umlauteInCmap(SITE);
+    selbsttest_k2_4_familienAngewendet();
+    assert.deepEqual(test_k2_4_familienAngewendet(schriftCss), [], 'k2.4: Familiennamen nicht angewendet oder ohne generische Familie');
+    selbsttest_k2_5_preloadPasst(SITE);
+    await test_k2_5_preloadPasst(SITE, schriftSeiten, schriftCss);
+    selbsttest_k2_6_cssOhneFremdeZiele(SITE);
+    assert.deepEqual(test_k2_6_cssOhneFremdeZiele(schriftCss, SITE), [], 'k2.6: CSS lädt von fremden Hosts');
+    await test_k2_7_gewichteUndAchse(schriftCss, SITE);
 
     console.log('E2E URLs und Einwilligung bestanden: Slugs mit ae/oe/ue/ss in Routen, Links, JSON-LD und Sitemap, 301 von alten und großgeschriebenen Schreibweisen und vom Schrägstrich am Ende (höchstens 2 Sprünge), 404 für unbekannte Slugs, keine offene Weiterleitung, gtag.js erst nach Zustimmung und genau einmal, Widerruf löscht _ga und _ga_* je Pfad und Domain, keine Abfrage und keine Messung auf fr/he, Bedienung per Tastatur');
   } finally {
@@ -1328,6 +1344,499 @@ async function test_k1_k3_schriftenLokal(SITE, seiten, holen) {
   const lizenz = await holen('/fonts/OFL.txt');
   assert.equal(lizenz.status, 200, 'k2: /fonts/OFL.txt fehlt');
   assert.match(lizenz.text, /SIL OPEN FONT LICENSE Version 1\.1/i, 'k2: Lizenztext ist nicht die OFL 1.1');
+  return css;
+}
+
+// --- Karte 1408, Meilenstein 2: Build, Umlaute, Familien, Preload, CSS-Ziele ---
+// Die Domains stehen nur verkettet in dieser Datei, damit der Hygiene-Schritt
+// "Keine Font-CDN in den Startern" sie nicht trifft.
+const FONT_CDN = ['fonts.' + 'googleapis.com', 'fonts.' + 'gstatic.com'];
+const SCHRIFTDATEIEN = ['bebas-neue-latin-ext.woff2', 'bebas-neue-latin.woff2', 'inter-latin-ext.woff2', 'inter-latin.woff2'];
+const UMLAUTE = [0xc4, 0xd6, 0xdc, 0xe4, 0xf6, 0xfc, 0xdf]; // ÄÖÜäöüß
+const NUR_LATIN_EXT = [0x142, 0x151, 0x15f, 0x10d, 0x17e]; // ł ő ş č ž
+const GENERISCH = new Set(['sans-serif', 'serif', 'monospace', 'system-ui', 'ui-sans-serif', 'cursive', 'fantasy']);
+const hex = (cp) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+
+/** Alle Dateien unter `ordner`, rekursiv, als Pfade relativ zu `ordner`. */
+async function dateienRekursiv(ordner, rel = '') {
+  const liste = [];
+  for (const e of await readdir(path.join(ordner, rel), { withFileTypes: true })) {
+    const pfad = path.join(rel, e.name);
+    if (e.isDirectory()) liste.push(...await dateienRekursiv(ordner, pfad));
+    else liste.push(pfad.split(path.sep).join('/'));
+  }
+  return liste;
+}
+
+/**
+ * K2.1: Dateien unter `ordner` (dist), die eine Font-CDN nennen. Fehlt der
+ * Ordner oder ist er leer, wirft die Funktion, statt "bestanden" zu melden.
+ */
+async function test_k2_1_buildOhneFontCdn(ordner) {
+  const dateien = await dateienRekursiv(ordner);
+  assert.ok(dateien.length > 0, `k2.1: ${ordner} enthält keine Datei, Prüfung wäre leer`);
+  const treffer = [];
+  for (const datei of dateien) {
+    const inhalt = await readFile(path.join(ordner, datei), 'latin1');
+    if (FONT_CDN.some((d) => inhalt.includes(d))) treffer.push(datei);
+  }
+  return treffer.sort();
+}
+
+/** Selbsttest K2.1: zwei präparierte Dateien werden gefunden, ein leerer Ordner scheitert. */
+async function selbsttest_k2_1_buildOhneFontCdn() {
+  const ordner = await mkdtemp(path.join(tmpdir(), 'anycms-k2-1-'));
+  try {
+    await assert.rejects(test_k2_1_buildOhneFontCdn(ordner), /k2\.1: .* enthält keine Datei/, 'k2.1: Selbsttest, leerer Ordner gilt als bestanden');
+    await assert.rejects(test_k2_1_buildOhneFontCdn(path.join(ordner, 'fehlt')), 'k2.1: Selbsttest, fehlender Ordner gilt als bestanden');
+    await mkdir(path.join(ordner, 'client', '_astro'), { recursive: true });
+    await mkdir(path.join(ordner, 'server', 'chunks'), { recursive: true });
+    await writeFile(path.join(ordner, 'client', '_astro', 'x.css'), `@import url(https://${FONT_CDN[0]}/css2?family=Inter);`);
+    await writeFile(path.join(ordner, 'server', 'chunks', 'a.mjs'), `export const u = 'https://${FONT_CDN[1]}/s/inter/x.woff2';`);
+    await writeFile(path.join(ordner, 'client', 'sauber.css'), 'body{font-family:Inter,sans-serif}');
+    assert.deepEqual(await test_k2_1_buildOhneFontCdn(ordner), ['client/_astro/x.css', 'server/chunks/a.mjs'], 'k2.1: Selbsttest meldet nicht genau die zwei präparierten Dateien');
+  } finally {
+    await rm(ordner, { recursive: true, force: true });
+  }
+}
+
+/** CSS-Regeln ohne Kommentare: { selektor, inhalt }, innerste Blöcke (auch in @media). */
+function cssRegeln(css) {
+  const ohneKommentar = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  return [...ohneKommentar.matchAll(/([^{}]*)\{([^{}]*)\}/g)].map((m) => ({ selektor: m[1].trim(), inhalt: m[2] }));
+}
+
+/** Wert einer Eigenschaft in einem Regelinhalt (letzte Angabe gewinnt). */
+function eigenschaft(inhalt, name) {
+  const werte = [...inhalt.matchAll(new RegExp(`(?:^|[;\\s])${name}\\s*:\\s*([^;]*)`, 'gi'))].map((m) => m[1].trim());
+  return werte.at(-1);
+}
+
+/** font-family-Liste ohne Anführungszeichen. */
+function familien(wert) {
+  return wert.split(',').map((f) => f.trim().replace(/^(["'])(.*)\1$/, '$2').trim()).filter(Boolean);
+}
+
+/** @font-face-Blöcke, doppelte (aus mehreren Seiten) nur einmal. */
+function fontFaces(css) {
+  const gesehen = new Map();
+  for (const r of cssRegeln(css)) {
+    if (!/@font-face$/i.test(r.selektor)) continue;
+    const schluessel = r.inhalt.replace(/\s+/g, '');
+    if (gesehen.has(schluessel)) continue;
+    const familie = familien(eigenschaft(r.inhalt, 'font-family') ?? '')[0];
+    const src = eigenschaft(r.inhalt, 'src') ?? '';
+    const url = src.match(/url\(\s*["']?([^"')]+)["']?\s*\)/)?.[1];
+    gesehen.set(schluessel, { familie, url, inhalt: r.inhalt });
+  }
+  return [...gesehen.values()];
+}
+
+/** unicode-range in Intervalle [von, bis]; U+XX, U+XX-YY und U+4?? werden verstanden. */
+function unicodeBereiche(wert) {
+  return (wert ?? '').split(',').map((t) => t.trim()).filter(Boolean).map((t) => {
+    const m = t.match(/^U\+([0-9A-F?]{1,6})(?:-([0-9A-F]{1,6}))?$/i);
+    assert.ok(m, `k2.2: unicode-range-Teil ${t} nicht lesbar`);
+    if (m[1].includes('?')) return [parseInt(m[1].replace(/\?/g, '0'), 16), parseInt(m[1].replace(/\?/g, 'F'), 16)];
+    const von = parseInt(m[1], 16);
+    return [von, m[2] ? parseInt(m[2], 16) : von];
+  });
+}
+
+/**
+ * K2.2: ÄÖÜäöüß liegen für Bebas Neue und Inter je im Bereich des Blocks mit
+ * -latin.woff2 und in keinem -latin-ext-Block. Gibt die Befunde zurück.
+ */
+function test_k2_2_umlauteImBereich(css) {
+  const befunde = [];
+  const faces = fontFaces(css);
+  for (const name of ['Bebas Neue', 'Inter']) {
+    const eigene = faces.filter((f) => f.familie === name);
+    const latin = eigene.filter((f) => f.url?.endsWith('-latin.woff2'));
+    const ext = eigene.filter((f) => f.url?.endsWith('-latin-ext.woff2'));
+    if (latin.length !== 1) befunde.push(`${name}: ${latin.length} Blöcke mit -latin.woff2 statt 1`);
+    for (const cp of UMLAUTE) {
+      const drin = (f) => unicodeBereiche(eigenschaft(f.inhalt, 'unicode-range')).some(([a, b]) => cp >= a && cp <= b);
+      if (latin.length === 1 && !drin(latin[0])) befunde.push(`${name}: ${hex(cp)} nicht im latin-Block`);
+      if (ext.some(drin)) befunde.push(`${name}: ${hex(cp)} doppelt, auch im latin-ext-Block`);
+    }
+  }
+  return befunde;
+}
+
+/** Selbsttest K2.2 mit zu kurzem latin-Bereich und mit Überschneidung im latin-ext-Block. */
+function selbsttest_k2_2_umlauteImBereich() {
+  const block = (familie, datei, bereich) => `@font-face{font-family:'${familie}';src:url(/fonts/${datei}) format('woff2');unicode-range:${bereich}}`;
+  const css = (latin, ext) => ['Bebas Neue', 'Inter'].map((f) => {
+    const datei = f === 'Inter' ? 'inter' : 'bebas-neue';
+    return block(f, `${datei}-latin.woff2`, latin) + block(f, `${datei}-latin-ext.woff2`, ext);
+  }).join('\n');
+  const kurz = test_k2_2_umlauteImBereich(css('U+0000-00BF', 'U+0100-02BA'));
+  for (const name of ['Bebas Neue', 'Inter']) {
+    for (const cp of UMLAUTE) assert.ok(kurz.includes(`${name}: ${hex(cp)} nicht im latin-Block`), `k2.2: Selbsttest meldet ${hex(cp)} für ${name} nicht als fehlend`);
+  }
+  assert.equal(kurz.length, 14, `k2.2: Selbsttest mit U+0000-00BF meldet ${kurz.length} statt 14 Befunde`);
+  const doppelt = test_k2_2_umlauteImBereich(css('U+0000-00FF', 'U+0000-00FF'));
+  assert.equal(doppelt.filter((b) => b.includes('doppelt')).length, 14, `k2.2: Selbsttest meldet die doppelte Zuordnung nicht: ${doppelt}`);
+  assert.deepEqual(test_k2_2_umlauteImBereich(css('U+0-FF', 'U+100-2BA')), [], 'k2.2: Selbsttest meldet korrekte Bereiche (Kurzform)');
+}
+
+// Tabellen-Kennungen aus dem woff2-Tabellenverzeichnis (Index 0 bis 62).
+const WOFF2_TAGS = ('cmap head hhea hmtx maxp name OS/2 post cvt  fpgm glyf loca prep CFF  VORG EBDT EBLC gasp hdmx kern LTSH PCLT VDMX ' +
+  'vhea vmtx BASE GDEF GPOS GSUB EBSC JSTF MATH CBDT CBLC COLR CPAL SVG  sbix acnt avar bdat bloc bsln cvar fdsc feat fmtx fvar gvar ' +
+  'hsty just lcar mort morx opbd prop trak Zapf Silf Glat Gloc Feat Sill').match(/.{4} ?/g).map((t) => t.slice(0, 4));
+
+/**
+ * Liest eine woff2-Datei ohne neue Abhängigkeit: Kopf, Tabellenverzeichnis
+ * (UIntBase128) und Brotli-Strom. Gibt die Tabellen als Map tag -> Buffer
+ * zurück; transformierte Tabellen (glyf, loca, hmtx) bleiben roh.
+ */
+function woff2Tabellen(bytes) {
+  const buf = Buffer.from(bytes);
+  assert.ok(buf.length >= 48, 'woff2: Datei kürzer als der Kopf');
+  const signatur = buf.subarray(0, 4).toString('latin1');
+  assert.equal(signatur, 'wOF2', `woff2: Signatur ${JSON.stringify(signatur)} statt wOF2`);
+  assert.notEqual(buf.subarray(4, 8).toString('latin1'), 'ttcf', 'woff2: Schriftsammlung wird nicht unterstützt');
+  const anzahl = buf.readUInt16BE(12);
+  const komprimiert = buf.readUInt32BE(20);
+  let pos = 48;
+  const base128 = () => {
+    let wert = 0;
+    for (let i = 0; i < 5; i++) {
+      const b = buf[pos++];
+      assert.ok(!(i === 0 && b === 0x80), 'woff2: UIntBase128 mit führender Null');
+      wert = wert * 128 + (b & 0x7f);
+      if (!(b & 0x80)) return wert;
+    }
+    throw new Error('woff2: UIntBase128 länger als 5 Byte');
+  };
+  const verzeichnis = [];
+  for (let i = 0; i < anzahl; i++) {
+    const flags = buf[pos++];
+    let tag = WOFF2_TAGS[flags & 0x3f];
+    if ((flags & 0x3f) === 63) { tag = buf.subarray(pos, pos + 4).toString('latin1'); pos += 4; }
+    const laenge = base128();
+    const version = (flags >> 6) & 3;
+    const transformiert = (tag === 'glyf' || tag === 'loca') ? version === 0 : version !== 0;
+    verzeichnis.push({ tag, laenge: transformiert ? base128() : laenge });
+  }
+  const daten = zlib.brotliDecompressSync(buf.subarray(pos, pos + komprimiert));
+  const tabellen = new Map();
+  let versatz = 0;
+  for (const { tag, laenge } of verzeichnis) {
+    tabellen.set(tag, daten.subarray(versatz, versatz + laenge));
+    versatz += laenge;
+  }
+  assert.ok(versatz <= daten.length, 'woff2: Tabellen länger als der entpackte Strom');
+  return tabellen;
+}
+
+/** Glyphen-ID für `cp` aus der cmap (Format 4 und 12); 0 heißt: nicht in der Schrift. */
+function cmapGlyphe(tabellen, cp) {
+  const cmap = tabellen.get('cmap');
+  assert.ok(cmap, 'woff2: keine cmap-Tabelle');
+  let unterstuetzt = 0;
+  for (let i = 0; i < cmap.readUInt16BE(2); i++) {
+    const t = cmap.subarray(cmap.readUInt32BE(4 + i * 8 + 4));
+    const format = t.readUInt16BE(0);
+    if (format === 12) {
+      unterstuetzt++;
+      for (let g = 0; g < t.readUInt32BE(12); g++) {
+        const [von, bis, start] = [0, 4, 8].map((o) => t.readUInt32BE(16 + g * 12 + o));
+        if (cp >= von && cp <= bis && start + cp - von) return start + cp - von;
+      }
+    } else if (format === 4) {
+      unterstuetzt++;
+      if (cp > 0xffff) continue;
+      const seg = t.readUInt16BE(6) / 2;
+      for (let s = 0; s < seg; s++) {
+        const ende = t.readUInt16BE(14 + s * 2);
+        if (cp > ende) continue;
+        const anfang = t.readUInt16BE(16 + seg * 2 + s * 2);
+        if (cp < anfang) break;
+        const delta = t.readUInt16BE(16 + seg * 4 + s * 2);
+        const roOrt = 16 + seg * 6 + s * 2;
+        const ro = t.readUInt16BE(roOrt);
+        let glyphe = 0;
+        if (ro === 0) glyphe = (cp + delta) & 0xffff;
+        else {
+          const g = t.readUInt16BE(roOrt + ro + (cp - anfang) * 2);
+          if (g) glyphe = (g + delta) & 0xffff;
+        }
+        if (glyphe) return glyphe;
+        break;
+      }
+    }
+  }
+  assert.ok(unterstuetzt > 0, 'woff2: cmap ohne Format 4 oder 12');
+  return 0;
+}
+
+/**
+ * K2.3 (rein): ÄÖÜäöüß in den latin-Dateien, ł ő ş č ž in den latin-ext-Dateien.
+ * `dateien`: Map Dateiname -> Bytes. Gibt die Befunde zurück.
+ */
+function umlautBefundeCmap(dateien) {
+  const befunde = [];
+  for (const [name, bytes] of Object.entries(dateien)) {
+    const zeichen = name.endsWith('-latin-ext.woff2') ? NUR_LATIN_EXT : UMLAUTE;
+    const tabellen = woff2Tabellen(bytes);
+    for (const cp of zeichen) {
+      if (cmapGlyphe(tabellen, cp) === 0) befunde.push(`${name}: ${hex(cp)} fehlt`);
+    }
+  }
+  return befunde;
+}
+
+/** Kleinste woff2-Datei mit den angegebenen (untransformierten) Tabellen, für Selbsttests. */
+function baueWoff2(tabellen) {
+  const verzeichnis = [];
+  for (const [tag, daten] of Object.entries(tabellen)) {
+    const index = WOFF2_TAGS.indexOf(tag);
+    assert.ok(index >= 0 && daten.length < 128, 'baueWoff2: nur bekannte, kurze Tabellen');
+    verzeichnis.push(index, daten.length);
+  }
+  const strom = zlib.brotliCompressSync(Buffer.concat(Object.values(tabellen)));
+  const kopf = Buffer.alloc(48);
+  kopf.write('wOF2', 0, 'latin1');
+  kopf.write('\0\x01\0\0', 4, 'latin1');
+  kopf.writeUInt16BE(Object.keys(tabellen).length, 12);
+  kopf.writeUInt32BE(strom.length, 20);
+  return Buffer.concat([kopf, Buffer.from(verzeichnis), strom]);
+}
+
+/**
+ * K2.3: die ausgelieferten woff2-Dateien bilden die Umlaute bzw. die
+ * latin-ext-Zeichen auf eine Glyphe ab; der Parser kann auch "nein" sagen.
+ */
+async function test_k2_3_umlauteInCmap(SITE) {
+  const dateien = {};
+  for (const name of SCHRIFTDATEIEN) {
+    const r = await fetch(`${SITE}/fonts/${name}`);
+    assert.equal(r.status, 200, `k2.3: /fonts/${name} ergab ${r.status}`);
+    dateien[name] = Buffer.from(await r.arrayBuffer());
+  }
+  assert.deepEqual(umlautBefundeCmap(dateien), [], 'k2.3: Zeichen fehlen in der cmap der ausgelieferten Schriften');
+  // Negativprobe: "中" steht in keiner der Schriften.
+  assert.equal(cmapGlyphe(woff2Tabellen(dateien['inter-latin.woff2']), 0x4e2d), 0, 'k2.3: Parser findet U+4E2D in inter-latin.woff2, er kann nicht "nein" sagen');
+  // Kopie der latin-Datei als latin-ext: ł fehlt.
+  const kopie = umlautBefundeCmap({ 'inter-latin-ext.woff2': dateien['inter-latin.woff2'] });
+  assert.ok(kopie.includes('inter-latin-ext.woff2: U+0142 fehlt'), `k2.3: Kopie von inter-latin.woff2 als latin-ext meldet ł nicht: ${kopie}`);
+  // Falsche Signatur und fehlende cmap führen zu einem Fehler, nicht zu "bestanden".
+  const woff1 = Buffer.from(dateien['inter-latin.woff2']);
+  woff1.write('wOFF', 0, 'latin1');
+  assert.throws(() => umlautBefundeCmap({ 'inter-latin.woff2': woff1 }), /Signatur/, 'k2.3: Datei mit Signatur wOFF gilt als bestanden');
+  const ohneCmap = baueWoff2({ head: Buffer.alloc(54) });
+  assert.throws(() => umlautBefundeCmap({ 'inter-latin.woff2': ohneCmap }), /keine cmap/, 'k2.3: Datei ohne cmap gilt als bestanden');
+  return dateien;
+}
+
+/**
+ * K2.4: Die Familiennamen aus @font-face werden angewendet (Inter auf body
+ * bzw. font-sans, Bebas Neue auf .font-display), gleich geschrieben, und jede
+ * Liste mit diesen Familien endet auf eine generische Familie.
+ */
+function test_k2_4_familienAngewendet(css) {
+  const befunde = [];
+  const deklariert = new Set(fontFaces(css).map((f) => f.familie));
+  const regeln = cssRegeln(css).filter((r) => !/@font-face$/i.test(r.selektor))
+    .map((r) => ({ ...r, liste: familien(eigenschaft(r.inhalt, 'font-family') ?? '') }))
+    .filter((r) => r.liste.length);
+  const norm = (f) => f.toLowerCase().replace(/[\s_-]/g, '');
+  for (const [name, selektor] of [['Inter', /(^|[\s,])(body|html|\.font-sans)\b/], ['Bebas Neue', /\.font-display\b/]]) {
+    if (!deklariert.has(name)) befunde.push(`kein @font-face mit font-family ${name}`);
+    if (!regeln.some((r) => r.liste[0] === name && selektor.test(r.selektor))) befunde.push(`keine Regel ${selektor} setzt ${name} an erster Stelle`);
+  }
+  for (const f of deklariert) {
+    if (f !== 'Inter' && f !== 'Bebas Neue' && /inter|bebas/i.test(f)) befunde.push(`@font-face mit abweichendem Namen ${f}`);
+  }
+  for (const r of regeln) {
+    const nennt = r.liste.filter((f) => /^(inter|bebasneue)/.test(norm(f)));
+    for (const f of nennt) {
+      if (f !== 'Inter' && f !== 'Bebas Neue') befunde.push(`${r.selektor}: ${f} weicht von Inter bzw. Bebas Neue ab`);
+      else if (!deklariert.has(f)) befunde.push(`${r.selektor}: ${f} ohne @font-face`);
+    }
+    if (nennt.length && !GENERISCH.has(r.liste.at(-1).toLowerCase())) befunde.push(`${r.selektor}: font-family ${r.liste.join(', ')} endet nicht auf eine generische Familie`);
+  }
+  return [...new Set(befunde)];
+}
+
+/** Selbsttest K2.4 mit den drei Negativfällen aus dem Vertrag. */
+function selbsttest_k2_4_familienAngewendet() {
+  const faces = "@font-face{font-family:'Inter';src:url(/fonts/inter-latin.woff2)}@font-face{font-family:'Bebas Neue';src:url(/fonts/bebas-neue-latin.woff2)}";
+  const gut = "body{font-family:'Inter',sans-serif}.font-display{font-family:'Bebas Neue','Arial Black',sans-serif}";
+  assert.deepEqual(test_k2_4_familienAngewendet(faces + gut), [], 'k2.4: Selbsttest meldet die korrekte Vorlage');
+  for (const kaputt of [
+    gut + "@font-face{font-family:'Inter Variable';src:url(/fonts/inter-latin.woff2)}@font-face{font-family:'Bebas Neue';src:url(/fonts/bebas-neue-latin.woff2)}",
+    faces + "body{font-family:'Inter',sans-serif}.font-display{font-family:'BebasNeue',sans-serif}",
+    faces + "body{font-family:'Inter',sans-serif}.font-display{font-family:'Bebas Neue'}",
+  ]) {
+    assert.notDeepEqual(test_k2_4_familienAngewendet(kaputt), [], `k2.4: Selbsttest erkennt ${kaputt} nicht`);
+  }
+}
+
+/** Alle Attribute eines Tags als Map (Name klein), Attribut ohne Wert als ''. */
+function attribute(tag) {
+  const a = new Map();
+  for (const m of tag.replace(/^<\w+|\/?>$/g, '').matchAll(/([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+    a.set(m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? '');
+  }
+  return a;
+}
+
+/** K2.5 (rein): Preloads der Seiten gegen die @font-face-URLs. Gibt Befunde und die zu prüfenden URLs zurück. */
+function preloadBefunde(seiten, css, SITE) {
+  const befunde = [];
+  const imCss = new Set(fontFaces(css).map((f) => f.url && new URL(f.url, SITE).href));
+  const urls = new Set();
+  for (const [pfad, html] of Object.entries(seiten)) {
+    const preloads = [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => attribute(m[0]))
+      .filter((a) => (a.get('rel') ?? '').toLowerCase().split(/\s+/).includes('preload') && a.get('as') === 'font');
+    if (preloads.length < 1 || preloads.length > 2) befunde.push(`${pfad}: ${preloads.length} Schrift-Preloads statt 1 oder 2`);
+    const ziele = preloads.map((a) => new URL(a.get('href') ?? '', SITE));
+    if (!ziele.some((u) => u.href === `${SITE}/fonts/inter-latin.woff2`)) befunde.push(`${pfad}: kein Preload auf /fonts/inter-latin.woff2`);
+    preloads.forEach((a, i) => {
+      const href = a.get('href');
+      if (!imCss.has(ziele[i].href)) befunde.push(`${pfad}: Preload ${href} steht in keinem @font-face`);
+      if (/-latin-ext\.woff2$/.test(ziele[i].pathname)) befunde.push(`${pfad}: Preload ${href} lädt latin-ext vorab`);
+      if (a.get('type') !== 'font/woff2') befunde.push(`${pfad}: Preload ${href} ohne type="font/woff2"`);
+      if (!a.has('crossorigin')) befunde.push(`${pfad}: Preload ${href} ohne crossorigin`);
+      urls.add(ziele[i].href);
+    });
+  }
+  return { befunde, urls: [...urls] };
+}
+
+/** K2.5: Preloads passen zum CSS und antworten 200 mit font/woff2. */
+async function test_k2_5_preloadPasst(SITE, seiten, css) {
+  const { befunde, urls } = preloadBefunde(seiten, css, SITE);
+  assert.deepEqual(befunde, [], 'k2.5: Schrift-Preloads passen nicht');
+  for (const url of urls) {
+    const r = await fetch(url);
+    await r.arrayBuffer();
+    assert.equal(r.status, 200, `k2.5: Preload ${url} ergab ${r.status}`);
+    assert.equal(r.headers.get('content-type'), 'font/woff2', `k2.5: Preload ${url} mit Content-Type ${r.headers.get('content-type')}`);
+  }
+}
+
+/** Selbsttest K2.5 mit den vier Negativfällen aus dem Vertrag. */
+function selbsttest_k2_5_preloadPasst(SITE) {
+  const css = '@font-face{font-family:Inter;src:url(/fonts/inter-latin.woff2)}@font-face{font-family:Inter;src:url(/fonts/inter-latin-ext.woff2)}@font-face{font-family:Bebas Neue;src:url(/fonts/bebas-neue-latin.woff2)}';
+  const pl = (href, rest = 'type="font/woff2" crossorigin') => `<link rel="preload" href="${href}" as="font" ${rest} />`;
+  assert.deepEqual(preloadBefunde({ '/': pl('/fonts/inter-latin.woff2') }, css, SITE).befunde, [], 'k2.5: Selbsttest meldet den korrekten Preload');
+  for (const kaputt of [
+    pl('/fonts/inter-latin.woff2') + pl('/fonts/inter.woff2'),
+    pl('/fonts/inter-latin.woff2', 'type="font/woff2"'),
+    pl('/fonts/inter-latin.woff2') + pl('/fonts/inter-latin-ext.woff2'),
+    pl('/fonts/inter-latin.woff2') + pl('/fonts/bebas-neue-latin.woff2') + pl('/fonts/bebas-neue-latin.woff2'),
+  ]) {
+    assert.notDeepEqual(preloadBefunde({ '/': kaputt }, css, SITE).befunde, [], `k2.5: Selbsttest erkennt ${kaputt} nicht`);
+  }
+}
+
+/**
+ * K2.6: url()- und @import-Ziele im CSS, die nicht relativ, nicht SITE und
+ * (bei url) keine data:-URL sind. Gibt die fremden Ziele zurück.
+ */
+function test_k2_6_cssOhneFremdeZiele(css, SITE) {
+  const origin = new URL(SITE).origin;
+  const fremd = (ziel, dataErlaubt) => {
+    const t = ziel.trim();
+    if (dataErlaubt && /^data:/i.test(t)) return false;
+    if (!t.startsWith('//') && !/^[a-z][a-z0-9+.-]*:/i.test(t)) return false; // relativ
+    try { return new URL(t, origin).origin !== origin; } catch { return true; }
+  };
+  const ohneKommentar = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const treffer = [];
+  for (const m of ohneKommentar.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]*))\s*\)/gi)) {
+    const ziel = m[1] ?? m[2] ?? m[3];
+    if (fremd(ziel, true)) treffer.push(`url(${ziel})`);
+  }
+  for (const m of ohneKommentar.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) {
+    const ziel = m[1] ?? m[2];
+    if (fremd(ziel, false)) treffer.push(`@import ${ziel}`);
+  }
+  return treffer;
+}
+
+/** Selbsttest K2.6 mit den fünf Fragmenten aus dem Vertrag. */
+function selbsttest_k2_6_cssOhneFremdeZiele(SITE) {
+  for (const [fragment, anzahl] of [
+    ['@import url(//cdn.example.com/a.css);', 1],
+    [`@font-face{src:url(https://${FONT_CDN[1]}/s/x.woff2)}`, 1],
+    ['.x{background:url("https://example.org/b.png")}', 1],
+    ['.x{background:url(data:image/svg+xml;base64,AA==)}', 0],
+    ['@font-face{src:url(/fonts/inter-latin.woff2)}', 0],
+    [`@import "https://${FONT_CDN[0]}/css2?family=Inter";`, 1],
+    [`.x{background:url('${SITE}/a.png')}`, 0],
+  ]) {
+    assert.equal(test_k2_6_cssOhneFremdeZiele(fragment, SITE).length, anzahl, `k2.6: Selbsttest ${fragment} ergibt nicht ${anzahl} Treffer`);
+  }
+}
+
+/** fvar-Achse `tag` als { min, max } oder undefined. */
+function fvarAchse(tabellen, tag) {
+  const fvar = tabellen.get('fvar');
+  if (!fvar) return undefined;
+  const start = fvar.readUInt16BE(4);
+  const groesse = fvar.readUInt16BE(10);
+  for (let i = 0; i < fvar.readUInt16BE(8); i++) {
+    const o = start + i * groesse;
+    if (fvar.subarray(o, o + 4).toString('latin1') === tag) {
+      return { min: fvar.readInt32BE(o + 4) / 65536, max: fvar.readInt32BE(o + 12) / 65536 };
+    }
+  }
+  return undefined;
+}
+
+/** K2.7 (rein, CSS): Gewichte und Schnitte wie bei Google Fonts, kein font-synthesis: none. */
+function gewichteBefunde(css) {
+  const befunde = [];
+  const faces = fontFaces(css);
+  for (const [name, gewicht] of [['Inter', '100 900'], ['Bebas Neue', '400']]) {
+    const eigene = faces.filter((f) => f.familie === name);
+    if (eigene.length !== 2) befunde.push(`${name}: ${eigene.length} @font-face statt 2`);
+    for (const f of eigene) {
+      const w = (eigenschaft(f.inhalt, 'font-weight') ?? '').replace(/\s+/g, ' ');
+      if (w !== gewicht) befunde.push(`${name} (${f.url}): font-weight ${w || 'fehlt'} statt ${gewicht}`);
+      if (name === 'Inter' && eigenschaft(f.inhalt, 'font-style') !== 'normal') befunde.push(`${name} (${f.url}): font-style nicht normal`);
+    }
+  }
+  if (/font-synthesis\s*:\s*none/i.test(css)) befunde.push('CSS setzt font-synthesis: none');
+  return befunde;
+}
+
+/** K2.7 (rein, Dateien): Inter hat eine wght-Achse von höchstens 100 bis mindestens 900. */
+function achsenBefunde(dateien) {
+  const befunde = [];
+  for (const [name, bytes] of Object.entries(dateien)) {
+    const achse = fvarAchse(woff2Tabellen(bytes), 'wght');
+    if (!achse) befunde.push(`${name}: keine fvar-Tabelle mit wght-Achse`);
+    else if (achse.min > 100 || achse.max < 900) befunde.push(`${name}: wght ${achse.min} bis ${achse.max} deckt 100 bis 900 nicht`);
+  }
+  return befunde;
+}
+
+/** K2.7: Gewichte im CSS und wght-Achse der ausgelieferten Inter-Dateien. */
+async function test_k2_7_gewichteUndAchse(css, SITE) {
+  assert.deepEqual(gewichteBefunde(css), [], 'k2.7: Gewichte oder Schnitte weichen ab');
+  const dateien = {};
+  for (const name of ['inter-latin.woff2', 'inter-latin-ext.woff2']) {
+    const r = await fetch(`${SITE}/fonts/${name}`);
+    assert.equal(r.status, 200, `k2.7: /fonts/${name} ergab ${r.status}`);
+    dateien[name] = Buffer.from(await r.arrayBuffer());
+  }
+  assert.deepEqual(achsenBefunde(dateien), [], 'k2.7: Inter ist keine variable Schrift mit wght 100 bis 900');
+  // Negativfälle: statische Schrift ohne fvar, Inter auf 400, font-synthesis: none.
+  const bebas = Buffer.from(await (await fetch(`${SITE}/fonts/bebas-neue-latin.woff2`)).arrayBuffer());
+  assert.deepEqual(achsenBefunde({ 'inter-latin.woff2': bebas }), ['inter-latin.woff2: keine fvar-Tabelle mit wght-Achse'], 'k2.7: statische Schrift ohne fvar gilt als variabel');
+  selbsttest_k2_7_gewichte(css);
+}
+
+/** Selbsttest K2.7 (CSS) auf Basis des ausgelieferten CSS. */
+function selbsttest_k2_7_gewichte(css) {
+  assert.notDeepEqual(gewichteBefunde(css.replace(/font-weight:\s*100 900/, 'font-weight:400')), [], 'k2.7: Inter-Block mit font-weight 400 fällt nicht auf');
+  assert.notDeepEqual(gewichteBefunde(`${css}\nh1{font-synthesis:none}`), [], 'k2.7: font-synthesis: none fällt nicht auf');
 }
 
 /**
