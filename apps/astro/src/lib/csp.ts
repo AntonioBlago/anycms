@@ -243,10 +243,21 @@ export const CSP_KONFIGURATION = {
  * loading); setting it here would restrict every image to these hosts.
  */
 export const GOOGLE_SKRIPT_HOSTS = ['https://*.googletagmanager.com'];
+/**
+ * Card 1492 K2.1: connect-src hosts, word for word from Google's CSP guide,
+ * table "Google Analytics without any Ads features":
+ * https://developers.google.com/tag-platform/security/guides/csp
+ * (retrieved 2026-12-08, per boss decision on card 1492, addendum R2).
+ *   connect-src: https://www.googletagmanager.com https://*.google-analytics.com https://*.google.com
+ * `https://*.analytics.google.com` is not in that table and is gone. No Ads or
+ * Signals hosts (doubleclick, googlesyndication, *.google.<TLD>), no frame
+ * directive for Google. img-src stays unset (see above), so the guide's
+ * img-src hosts are already allowed.
+ */
 export const GOOGLE_VERBINDUNG_HOSTS = [
+  'https://www.googletagmanager.com',
   'https://*.google-analytics.com',
-  'https://*.analytics.google.com',
-  'https://*.googletagmanager.com',
+  'https://*.google.com',
 ];
 
 /** Name of the cookie that mirrors the stored consent (card 1430). */

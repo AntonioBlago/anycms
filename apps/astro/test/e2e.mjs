@@ -1092,7 +1092,7 @@ const HASH_QUELLE = /^'sha(256|384|512)-[A-Za-z0-9+/]+={0,2}'$/;
 const GOOGLE_IM_KOPF = /google|gstatic|doubleclick|G-[A-Z0-9]{4,}/i;
 /** K2.1: Hosts der Freigabe (Googles CSP-Leitfaden für den Google-Tag), unabhängig von src/lib/csp.ts notiert. */
 const GOOGLE_SKRIPT = ['https://*.googletagmanager.com'];
-const GOOGLE_VERBINDUNG = ['https://*.google-analytics.com', 'https://*.analytics.google.com', 'https://*.googletagmanager.com'];
+const GOOGLE_VERBINDUNG = ['https://www.googletagmanager.com', 'https://*.google-analytics.com', 'https://*.google.com'];
 
 /** CSP-Hashquelle (mit Anführungszeichen) eines Skript-Textes, wie der Browser sie bildet. */
 function hashQuelle(text) {
@@ -1597,8 +1597,30 @@ async function test_k1_7_keinNoStore(SITE) {
   }
 }
 
+/**
+ * K2.1/K2.2 Selbsttest: connect-src mit Freigabe ist genau 'self' plus die
+ * Leitfaden-Liste (GA4 ohne Ads). Der alte Host *.analytics.google.com,
+ * Ads-Hosts und eine fehlende *.google.com fallen auf.
+ */
+function selbsttest_k2_2_verbindungLeitfaden() {
+  assert.ok(GOOGLE_VERBINDUNG.includes('https://*.google.com'), 'k2.2: GOOGLE_VERBINDUNG ohne https://*.google.com');
+  assert.ok(!GOOGLE_VERBINDUNG.includes('https://*.analytics.google.com'), 'k2.2: GOOGLE_VERBINDUNG enthält https://*.analytics.google.com');
+  const frei = strengeTestRichtlinie()
+    .replace("script-src 'self'", `script-src 'self' ${GOOGLE_SKRIPT.join(' ')}`)
+    .replace("connect-src 'self'", `connect-src 'self' ${GOOGLE_VERBINDUNG.join(' ')}`);
+  assert.deepEqual(pruefeRichtlinie(frei, { freigabe: true }), [], `k2.2: Selbsttest meldet die Leitfaden-Liste: ${pruefeRichtlinie(frei, { freigabe: true })}`);
+  for (const [fall, kopf] of [
+    ['*.analytics.google.com zusätzlich', frei.replace("connect-src 'self'", "connect-src 'self' https://*.analytics.google.com")],
+    ['Ads-Host doubleclick', frei.replace("connect-src 'self'", "connect-src 'self' https://*.g.doubleclick.net")],
+    ['ohne *.google.com', frei.replace(' https://*.google.com', '')],
+  ]) {
+    assert.ok(pruefeRichtlinie(kopf, { freigabe: true }).length > 0, `k2.2: Selbsttest meldet ${fall} nicht`);
+  }
+}
+
 /** K2.2: img-src bleibt auch mit Einwilligung ungesetzt (Bilder in Beiträgen). */
 async function test_k2_2_ohneImgSrc(SITE) {
+  selbsttest_k2_2_verbindungLeitfaden();
   for (const pfad of ['/', '/blog/rueckbildung-1']) {
     for (const keks of K1492_KEKSE) {
       const kopf = cspKopf(await k1492Abruf(SITE, pfad, k1492Keks(null, keks)), `k2.2 ${pfad}`);
