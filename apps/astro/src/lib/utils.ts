@@ -32,17 +32,25 @@ function slugifyOhneUmlaute(text: string): string {
     .trim();
 }
 
+function umlauteErsetzen(text: string): string {
+  return text.normalize('NFC').toLowerCase().replace(/[äöüß]/g, (z) => UMLAUTE[z]);
+}
+
 /**
  * ANYCMS PATCH: the one URL spelling for posts, categories, tags and authors.
  * German umlauts are transliterated first (ä->ae, ö->oe, ü->ue, ß->ss), so
- * "Rückbildung" becomes "rueckbildung" instead of "rckbildung"; the rest is
- * the template's original slugify. NFC first, so a decomposed "u" plus
- * diaeresis counts as ü.
+ * "Rückbildung" becomes "rueckbildung" instead of "rckbildung". Every other
+ * run of characters outside a-z and 0-9 (spaces, punctuation, "/", "&")
+ * becomes one hyphen, and there is no hyphen at either end:
+ * "Rückbildung & Beckenboden / Tipps?" -> "rueckbildung-beckenboden-tipps".
+ * A name without any such character ("???") gives "", which never becomes a
+ * URL (lib/posts.ts and lib/data.ts drop it). NFC first, so a decomposed "u"
+ * plus diaeresis counts as ü.
  */
 export function slugify(text: string): string {
-  return slugifyOhneUmlaute(
-    text.normalize('NFC').toLowerCase().replace(/[äöüß]/g, (z) => UMLAUTE[z]),
-  );
+  return umlauteErsetzen(text)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
 }
 
 /**
@@ -54,21 +62,32 @@ export const normalizeTagName = slugify;
  * Spellings that were linked before slugify was used everywhere: the bare
  * lowercase name (category links and the sitemap, spaces as %20), spaces as
  * hyphens with umlauts kept (lib/data.ts, AuthorSidebar) and slugify without
- * transliteration (tag links). Compared case-insensitively.
+ * transliteration (tag links), plus the transliterated slug of PR #15 that
+ * dropped punctuation instead of turning it into a hyphen. The current slug
+ * is in the list too, so an upper-case spelling ("Rueckbildung-Tipps") is
+ * found. Compared case-insensitively.
  */
 function fruehereSlugs(name: string): string[] {
   const klein = name.normalize('NFC').toLowerCase();
-  return [klein, klein.replace(/\s+/g, '-'), slugifyOhneUmlaute(name.normalize('NFC'))];
+  return [
+    slugify(name),
+    klein,
+    klein.replace(/\s+/g, '-'),
+    slugifyOhneUmlaute(name.normalize('NFC')),
+    slugifyOhneUmlaute(umlauteErsetzen(name)),
+  ];
 }
 
 /**
- * For a URL segment (Astro.params, already decoded) that is an earlier
- * spelling of one of `names`, returns the slug to redirect to with 301.
- * Returns null if the segment already is a current slug or matches nothing.
+ * For a URL segment (Astro.params, already decoded) that is an earlier or an
+ * upper-case spelling of one of `names`, returns the slug to redirect to with
+ * 301. The target is the canonical slug itself (lower case, no trailing
+ * slash), so the redirect is a single hop. Returns null if the segment
+ * already is a current slug or matches nothing, so unknown slugs never loop.
  */
 export function slugRedirect(names: Iterable<string | undefined>, segment: string | undefined): string | null {
   if (!segment) return null;
-  const liste = [...new Set([...names].filter((n): n is string => Boolean(n)))];
+  const liste = [...new Set([...names].filter((n): n is string => Boolean(n) && slugify(n) !== ''))];
   if (liste.some((name) => slugify(name) === segment)) return null;
   const gesucht = segment.normalize('NFC').toLowerCase();
   const treffer = liste.find((name) => fruehereSlugs(name).includes(gesucht));

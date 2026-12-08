@@ -34,6 +34,11 @@ const postsWithTag = allPosts.filter(post =>
 
 const sortedPosts = sortPostsByDate(postsWithTag);
 
+// ANYCMS PATCH: an unknown tag answers 404 (no redirect, no empty 200).
+if (sortedPosts.length === 0) {
+  return Astro.rewrite('/404');
+}
+
 // Remove the duplicate function definition since we moved it above
 
 // Get tags from JSON file for canonical names

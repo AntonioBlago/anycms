@@ -373,6 +373,86 @@ function seiteImBrowser(html, speicher, dose, host = 'blog.example.de') {
   return { window, banner, eingefuegt, klick };
 }
 
+/**
+ * K2.1, Option B: folgt den Location-Köpfen selbst (höchstens 3 Abrufe). Jede
+ * Antwort vor der letzten ist 301 mit Ziel auf SITE, keine URL kommt zweimal
+ * vor, die letzte antwortet 200, und es sind höchstens 2 Sprünge.
+ */
+async function folgeKette(start, SITE) {
+  const kette = [];
+  let url = start;
+  for (let abruf = 0; abruf < 3; abruf++) {
+    assert.ok(!kette.some((k) => k.url === url), `k2.1: Schleife, ${url} kommt in der Kette von ${start} zweimal vor`);
+    const antwort = await fetch(url, { redirect: 'manual' });
+    await antwort.body?.cancel();
+    const location = antwort.headers.get('location');
+    kette.push({ url, status: antwort.status });
+    if (antwort.status === 200) break;
+    assert.equal(antwort.status, 301, `k2.1: ${url} (Kette von ${start}) antwortet ${antwort.status}, erwartet 301`);
+    assert.ok(location, `k2.1: ${url} antwortet 301 ohne Location`);
+    const naechste = new URL(location, url);
+    assert.equal(naechste.origin, SITE, `k2.1: ${url} leitet auf fremden Origin ${location}`);
+    url = naechste.href;
+  }
+  assert.equal(kette.at(-1).status, 200, `k2.1: Kette von ${start} endet nicht mit 200: ${JSON.stringify(kette)}`);
+  assert.ok(kette.length - 1 <= 2, `k2.1: Kette von ${start} hat ${kette.length - 1} Sprünge: ${JSON.stringify(kette)}`);
+  return kette;
+}
+
+/** GET mit unverändertem Pfad (fetch würde //evil.com normalisieren). */
+function rohAbruf(SITE, pfad) {
+  const { hostname, port } = new URL(SITE);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname, port, path: pfad, method: 'GET' }, (res) => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode, ort: res.headers.location }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * Führt ES-Modul-Code in einem Kindprozess mit --experimental-strip-types aus
+ * (lädt .ts-Quellen der App ohne Build) und gibt stdout zurück.
+ */
+function tsAufruf(code, { cwd = process.cwd(), env = process.env } = {}) {
+  const lauf = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', code],
+    { cwd, env, encoding: 'utf8' });
+  assert.equal(lauf.status, 0, `Kindprozess scheiterte: ${lauf.stderr}`);
+  return lauf.stdout.trim();
+}
+
+/**
+ * K2.5: absolute URLs mit Herkunft SITE in Canonical, og:url, hreflang und den
+ * JSON-LD-Feldern url und @id.
+ */
+function selbstUrls(html, SITE) {
+  const urls = [];
+  for (const m of html.matchAll(/<link\b[^>]*\brel="(?:canonical|alternate)"[^>]*>/g)) {
+    const href = m[0].match(/\bhref="([^"]+)"/)?.[1];
+    if (href && (m[0].includes('canonical') || m[0].includes('hreflang'))) urls.push(href);
+  }
+  for (const m of html.matchAll(/<meta\b[^>]*property="og:url"[^>]*>/g)) {
+    const inhalt = m[0].match(/\bcontent="([^"]+)"/)?.[1];
+    if (inhalt) urls.push(inhalt);
+  }
+  const sammeln = (wert) => {
+    if (Array.isArray(wert)) return wert.forEach(sammeln);
+    if (!wert || typeof wert !== 'object') return;
+    for (const [k, v] of Object.entries(wert)) {
+      if ((k === 'url' || k === '@id') && typeof v === 'string') urls.push(v);
+      else sammeln(v);
+    }
+  };
+  for (const m of html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)) {
+    try { sammeln(JSON.parse(m[1])); } catch { /* kein gültiges JSON-LD: nicht Teil dieser Prüfung */ }
+  }
+  return urls.map((u) => u.replace(/&amp;/g, '&')).filter((u) => {
+    try { return new URL(u).origin === SITE; } catch { return false; }
+  });
+}
+
 /** Cookie-Namen von Google Analytics im Speicher, unabhängig von der Domain. */
 function gaKekse(dose) {
   return [...dose.keys()].map((k) => k.split('|')[0]).filter((n) => n === '_ga' || n.startsWith('_ga_'));
@@ -451,15 +531,18 @@ async function urlsUndEinwilligung(PORT) {
   try {
     postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-urls-'));
     await mkdir(path.join(postsDir, 'de'));
-    const beitrag = (titel, autor) => [
+    // K2.7: das Schlagwort "???" ergibt keinen Slug und darf nirgends als URL
+    // auftauchen; es steht an allen fünf Beiträgen, damit es die Schwelle der
+    // Sitemap für Tag-Seiten (ab fünf Beiträgen) erreichen würde.
+    const beitrag = (titel, autor, kategorie = 'Rückbildung Tipps') => [
       '---',
       `title: "${titel}"`,
       'description: "Beitrag mit Umlauten in Kategorie und Tags"',
       'publishDate: 2026-12-01T00:00:00.000Z',
       'updateDate: 2026-12-01T00:00:00.000Z',
       `author: "${autor}"`,
-      'category: "Rückbildung Tipps"',
-      'tags: ["Beckenboden Übungen","Größe"]',
+      `category: "${kategorie}"`,
+      'tags: ["Beckenboden Übungen","Größe","???"]',
       'draft: false',
       '---',
       '',
@@ -473,6 +556,8 @@ async function urlsUndEinwilligung(PORT) {
       await writeFile(path.join(postsDir, `rueckbildung-${i}.mdx`), beitrag(`Rückbildung Teil ${i}`, i === 1 ? 'Anna Müller' : 'admin'));
     }
     await writeFile(path.join(postsDir, 'de', 'rueckbildung-de.mdx'), beitrag('Rückbildung auf Deutsch', 'admin'));
+    // K2.7: Satzzeichen, "/" und "&" werden zu einem Bindestrich.
+    await writeFile(path.join(postsDir, 'sonderzeichen.mdx'), beitrag('Sonderzeichen im Namen', 'admin', 'Rückbildung & Beckenboden / Tipps?'));
 
     server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
       env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir,
@@ -497,6 +582,7 @@ async function urlsUndEinwilligung(PORT) {
       '/de/blog/tag/beckenboden-uebungen': 'Rückbildung auf Deutsch',
       '/author/admin': 'Rückbildung Teil 2',
       '/author/anna-mueller': 'Rückbildung Teil 1',
+      '/blog/category/rueckbildung-beckenboden-tipps': 'Sonderzeichen im Namen', // K2.7
     };
     const seiten = {};
     for (const [pfad, titel] of Object.entries(kanonisch)) {
@@ -532,6 +618,22 @@ async function urlsUndEinwilligung(PORT) {
     const unsauber = locs.filter((l) => /\s|%20|[äöüÄÖÜß]|%[0-9a-f]{2}/i.test(l) || (l.endsWith('/') && l !== `${SITE}/`));
     assert.deepEqual(unsauber, [], 'Sitemap enthält URLs mit Leerzeichen, %20, Umlaut oder Schrägstrich am Ende');
     assert.equal(new Set(locs).size, locs.length, 'Sitemap enthält doppelte URLs');
+    // K2.7: kein leeres Segment (// oder / am Ende, außer /) und kein -- im Pfad.
+    assert.ok(locs.includes(`${SITE}/blog/category/rueckbildung-beckenboden-tipps`), 'k2.7: Sitemap ohne die Kategorie mit Satzzeichen');
+    const leer = locs.filter((l) => {
+      const pfad = new URL(l).pathname;
+      return pfad.includes('//') || (pfad !== '/' && pfad.endsWith('/')) || pfad.includes('--');
+    });
+    assert.deepEqual(leer, [], 'k2.7: Sitemap enthält ein leeres Segment oder --');
+
+    // --- K2.5: absolute Selbst-URLs ohne Schrägstrich am Ende, Leerzeichen, %20 oder Umlaut ---
+    const k1_4Seiten = { ...seiten, '/': (await holen('/')).text, '/blog': (await holen('/blog')).text };
+    for (const [pfad, html] of Object.entries(k1_4Seiten)) {
+      const selbst = selbstUrls(html, SITE);
+      assert.ok(selbst.length > 0, `k2.5: ${pfad} ohne absolute Selbst-URL, Prüfung wäre leer`);
+      const falsch = selbst.filter((u) => (u.endsWith('/') && u !== `${SITE}/`) || /\s|%20|[äöüÄÖÜß]/i.test(u));
+      assert.deepEqual(falsch, [], `k2.5: ${pfad} hat Selbst-URLs mit Schrägstrich am Ende, Leerzeichen, %20 oder Umlaut`);
+    }
 
     // --- K3: frühere Schreibweisen antworten 301 auf die neue -----------------
     const frueher = {
@@ -544,14 +646,50 @@ async function urlsUndEinwilligung(PORT) {
       '/de/blog/category/r%C3%BCckbildung%20tipps': '/de/blog/category/rueckbildung-tipps',
       '/de/blog/tag/beckenboden-bungen': '/de/blog/tag/beckenboden-uebungen',
       '/author/anna%20m%C3%BCller': '/author/anna-mueller',
+      // K2.1: Großschreibung des aktuellen Slugs, genau ein Sprung
+      '/blog/category/Rueckbildung-Tipps': '/blog/category/rueckbildung-tipps',
+      '/blog/tag/Beckenboden-Uebungen': '/blog/tag/beckenboden-uebungen',
+      '/de/blog/category/Rueckbildung-Tipps': '/de/blog/category/rueckbildung-tipps',
+      '/author/Anna-Mueller': '/author/anna-mueller',
+      // K2.7: Name mit Satzzeichen im alten slugify ohne Umlaute
+      '/blog/category/rckbildung-beckenboden-tipps': '/blog/category/rueckbildung-beckenboden-tipps',
     };
     for (const [alt, neu] of Object.entries(frueher)) {
       const r = await holen(alt);
       assert.equal(r.status, 301, `GET ${alt} ergab ${r.status}, erwartet 301`);
       assert.equal(r.ort, neu, `GET ${alt} leitet auf ${r.ort} statt ${neu}`);
+      // k2.1: genau ein Sprung, das Ziel antwortet direkt mit 200
+      const ziel = await holen(r.ort);
+      assert.equal(ziel.status, 200, `k2.1: Location ${r.ort} von ${alt} ergab ${ziel.status}, erwartet 200 ohne weiteren Sprung`);
     }
-    // Negativfall: ein unbekannter Slug wird nicht umgeleitet.
-    assert.notEqual((await holen('/blog/category/gibt-es-nicht')).status, 301, 'Unbekannte Kategorie wird umgeleitet');
+    // Negativfall: ein unbekannter Slug wird nicht umgeleitet, sondern antwortet 404.
+    for (const unbekannt of ['/blog/category/gibt-es-nicht', '/blog/category/Gibt-Es-Nicht', '/blog/tag/Gibt-Es-Nicht']) {
+      const r = await holen(unbekannt);
+      assert.equal(r.status, 404, `k2.1: GET ${unbekannt} ergab ${r.status}, erwartet 404`);
+    }
+    // k2.1, Option B: Großschreibung plus Schrägstrich, höchstens 2 Sprünge, je 301 auf SITE, Ende 200.
+    for (const [start, kanon] of [
+      ['/blog/category/Rueckbildung-Tipps/', '/blog/category/rueckbildung-tipps'],
+      ['/blog/tag/Beckenboden-Uebungen/', '/blog/tag/beckenboden-uebungen'],
+      ['/de/blog/category/Rueckbildung-Tipps/', '/de/blog/category/rueckbildung-tipps'],
+      ['/author/Anna-Mueller/', '/author/anna-mueller'],
+    ]) {
+      const kette = await folgeKette(`${SITE}${start}`, SITE);
+      assert.equal(kette.at(-1).url, `${SITE}${kanon}`, `k2.1: Kette von ${start} endet bei ${kette.at(-1).url}`);
+    }
+    // k2.7: slugify selbst, im Kindprozess aus der Quelle
+    const slugs = tsAufruf(`import { slugify } from ${JSON.stringify(path.resolve('src/lib/utils.ts'))};
+      console.log(JSON.stringify(['Rückbildung & Beckenboden / Tipps?', '???', 'Größe', '  --Ä--ö  ', 'Straße_Nr. 5'].map(slugify)));`);
+    assert.deepEqual(JSON.parse(slugs), ['rueckbildung-beckenboden-tipps', '', 'groesse', 'ae-oe', 'strasse-nr-5'], `k2.7: slugify liefert ${slugs}`);
+
+    // --- K2.3: die Schrägstrich-Weiterleitung führt nie auf einen fremden Host ---
+    // fetch normalisiert //evil.com, deshalb http.request mit dem rohen Pfad.
+    for (const roh of ['//evil.com/', '//evil.com/blog/', '/\\evil.com/', '/%2F%2Fevil.com/']) {
+      const r = await rohAbruf(SITE, roh);
+      if (r.ort === undefined) continue;
+      assert.ok(!r.ort.startsWith('//') && !r.ort.startsWith('/\\'), `k2.3: GET ${roh} leitet auf ${r.ort}`);
+      assert.equal(new URL(r.ort, SITE).origin, SITE, `k2.3: GET ${roh} leitet auf fremden Host ${r.ort}`);
+    }
 
     // --- K4: Schrägstrich am Ende antwortet 301 auf die kanonische Form -------
     for (const pfad of [...Object.keys(kanonisch), '/blog', '/about', '/de/blog', '/sitemap.xml', '/rss.xml']) {

@@ -187,6 +187,22 @@ jobs:
             [ "$ist" = "$soll" ] || fehler=1
           done
           [ "$fehler" = 0 ] || { docker logs app; exit 1; }
+      # Karte 1382 (K2.4): der Schrägstrich am Ende antwortet 301 mit Location
+      # genau auf die kanonische Form, und //evil.com/ führt nie auf evil.com.
+      - name: Weiterleitungen mit Location
+        if: matrix.app == 'astro'
+        run: |
+          kopf() { curl -s --path-as-is -o /dev/null -D - "http://127.0.0.1:8080$1" | tr -d '\r'; }
+          fehler=0
+          antwort=$(kopf /blog/)
+          status=$(printf '%s\n' "$antwort" | head -n1 | cut -d' ' -f2)
+          ort=$(printf '%s\n' "$antwort" | sed -n 's/^location: *//Ip')
+          echo "GET /blog/: $status, Location: '$ort' (erwartet 301, '/blog')"
+          [ "$status" = 301 ] && [ "$ort" = /blog ] || fehler=1
+          ort=$(kopf //evil.com/ | sed -n 's/^location: *//Ip')
+          echo "GET //evil.com/: Location: '$ort' (erwartet keine oder ohne evil.com)"
+          case "$ort" in *evil.com*) fehler=1 ;; esac
+          [ "$fehler" = 0 ] || { docker logs app; exit 1; }
 
   hygiene:
     runs-on: ubuntu-latest
@@ -208,6 +224,17 @@ jobs:
       - name: Keine Upstream-Marke im Astro-Starter
         run: |
           ! git grep -niE 'apatero|astroseoblog|kevingabeci' -- apps/astro ':!apps/astro/NOTICE' ':!apps/astro/UPSTREAM.md' ':!apps/astro/CHANGELOG.md'
+      # Karte 1382 (K2.2): Slugs entstehen nur in apps/astro/src/lib/utils.ts
+      # (slugify mit ä->ae, ö->oe, ü->ue, ß->ss), nirgends eine eigene Kopie.
+      - name: Eine Slug-Funktion
+        run: |
+          ! git grep -nE "replace\(/\\\\s\+/g, *'-'\)" -- apps/astro/src ':!apps/astro/src/lib/utils.ts'
+      # Karte 1382 (K3.7): ohne Client-Router lädt jede öffentliche Seite neu,
+      # eine Einwilligung wirkt nicht auf Seiten ohne Einwilligungstexte weiter.
+      # Nur das Admin-Layout (ohne Abfrage) nutzt ihn.
+      - name: Kein Client-Router im öffentlichen Layout
+        run: |
+          ! git grep -nE "astro:transitions|ClientRouter|ViewTransitions" -- apps/astro/src ':!apps/astro/src/layouts/AdminLayout.astro'
       # Doku und Code laufen sonst still auseinander (Karte 1343). Die Klammern
       # verhindern, dass die Zeilen sich selbst finden.
       - name: Doku stimmt mit Code und MCP überein
