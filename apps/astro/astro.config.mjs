@@ -7,6 +7,7 @@ import { allowedDomainsFromSiteUrl, originOf } from './src/lib/allowed-domains.t
 import { SITE_CONFIG } from './src/data/site-config.ts';
 import { POSTS_DIR } from './src/lib/posts-dir.ts';
 import { fehlendeEinwilligungssprachen, seitenSprachen } from './src/config/i18n.ts';
+import { CSP_KONFIGURATION } from './src/lib/csp.ts';
 
 // ANYCMS PATCH (card 1382): warn at build time when a measurement id meets a
 // page language without consent texts. There the template neither asks nor
@@ -55,7 +56,14 @@ export default defineConfig({
     consentWarnung(),
   ],
   output: 'server',
-  ...(allowedDomains.length ? { security: { allowedDomains } } : {}),
+  // ANYCMS PATCH (card 1430): Content-Security-Policy as a response header on
+  // every HTML page: script-src 'self' plus the hashes of the template's own
+  // inline scripts (src/lib/csp.ts). Add own scripts or tag hosts here, never
+  // via 'unsafe-inline'. `astro dev` sends no CSP (Astro limitation).
+  security: {
+    csp: CSP_KONFIGURATION,
+    ...(allowedDomains.length ? { allowedDomains } : {}),
+  },
   adapter: node({
     mode: 'standalone'
   }),
