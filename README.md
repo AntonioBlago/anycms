@@ -409,7 +409,18 @@ With `PUBLIC_GA_MEASUREMENT_ID` (or `gaId` in `site-config.json`) the Astro
 starter asks first. A small prompt at the bottom of the page offers **Decline**
 and **Allow statistics**, both styled the same; Google Analytics (gtag.js) is
 only loaded after consent. Without a measurement id there is neither prompt nor
-script. The admin (`/admin`) loads no Google Analytics.
+script. The admin (`/admin`, including `/admin/login`) loads no Google
+Analytics.
+
+Measuring starts with the next page view after **Allow statistics**, not on
+the page where the visitor clicks it. That page's Content Security Policy was
+sent before the click and does not allow Google (see
+[Content Security Policy (Astro)](#content-security-policy-astro)); the page
+is not reloaded, so focus and scroll position stay. To let the server see the
+choice, the starter mirrors it into the cookie `anycms-consent` (only
+`granted` or `denied`, 365 days, this host only, `SameSite=Lax`, `Secure` on
+https). The cookie only stores the choice; it is technically necessary under
+§ 25(2) no. 2 TDDDG. If the browser blocks cookies, nothing is measured.
 
 The prompt is shown only in the language of the page, and only German and
 English texts are built in (regional codes such as `de-AT` use the base
@@ -459,6 +470,7 @@ Names and storage durations:
 | Name | Kind | Set when | Purpose | Storage duration |
 |---|---|---|---|---|
 | `anycms-consent` | localStorage | the visitor chooses | remembers `granted` or `denied`, nothing else (no time stamp, no id); technically necessary | until the visitor clears the browser storage |
+| `anycms-consent` | cookie (this host, `SameSite=Lax`, `Secure` on https) | the visitor chooses; renewed or deleted on every page view from the stored choice | tells the server the choice, `granted` or `denied`, nothing else, so it can allow Google in the Content Security Policy; technically necessary | 365 days |
 | `_ga` | cookie | only after consent, by Google Analytics | distinguishes visitors | 2 years (Google default; Chrome caps cookies at 400 days) |
 | `_ga_<ID>` | cookie | only after consent, by Google Analytics | keeps the session state; `<ID>` is the measurement id without `G-` | 2 years (as above) |
 | `admin-session` | cookie | only on admin login | keeps the admin logged in, technically necessary | 24 hours |
@@ -476,6 +488,44 @@ spellings and the variant with a trailing slash answer `301` with the
 canonical URL, which is also the one in canonical tags, the sitemap and every
 internal link. An unknown category or tag answers `404`. A name without any
 letter or digit (such as `???`) gets no URL.
+
+## Content Security Policy (Astro)
+
+Every HTML page of the Astro starter, including `/404` and `/admin/login`,
+answers with a `Content-Security-Policy` header (Astro's built-in
+`security.csp`, configured in `apps/astro/src/lib/csp.ts`):
+
+- `script-src 'self'` plus the SHA-256 hashes of the starter's own inline
+  scripts. There is no `'unsafe-inline'`, no `*` and no foreign host.
+- `object-src 'none'`, `base-uri 'self'`, `connect-src 'self'`.
+- `style-src` allows this origin and inline styles (style attributes and
+  syntax highlighting need them); no foreign host.
+- Google hosts (`https://*.googletagmanager.com` in `script-src`, the Google
+  Analytics hosts in `connect-src`) appear only when a measurement id is set,
+  the page language has consent texts, the path is not under `/admin` and the
+  request carries the cookie `anycms-consent=granted`, i.e. from the page view
+  after consent on. Without a measurement id the policy never names Google.
+
+Own scripts or tag hosts go into `security.csp` in
+`apps/astro/astro.config.mjs` (or `CSP_KONFIGURATION` in `src/lib/csp.ts`).
+Do not switch on `'unsafe-inline'` for scripts: it would let any injected
+script run. For an own inline script, keep its text in one constant, render it
+with `set:html` and add its hash, for example:
+
+```js
+// src/lib/csp.ts
+export const MEIN_SKRIPT = `console.log('hello');`;
+// ...and in CSP_KONFIGURATION.scriptDirective.hashes:
+hashes: [...INLINE_SKRIPT_HASHES, skriptHash(MEIN_SKRIPT)],
+```
+
+```astro
+<script is:inline set:html={MEIN_SKRIPT} />
+```
+
+Limits: `npm run dev` sends no CSP (an Astro limitation), so check the policy
+on the build (`npm run build && npm start`). The admin uses no client-side
+router, because Astro's CSP does not support it.
 
 ---
 

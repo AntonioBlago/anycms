@@ -78,6 +78,16 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Astro, Content Security Policy (2026-12-08, card #1430): every HTML page
+  sends a `Content-Security-Policy` header with `script-src 'self'` plus the
+  hashes of the starter's own inline scripts, no `'unsafe-inline'`, no host.
+  Google hosts for gtag.js are added only for requests with the new cookie
+  `anycms-consent=granted` (mirror of the stored choice, 365 days, host-only,
+  `SameSite=Lax`, technically necessary), a measurement id, a page language
+  with consent texts and a path outside `/admin`. Measuring therefore starts
+  with the page view after "Allow statistics"; the page is not reloaded.
+  Without a measurement id the policy never names Google. README: new section
+  "Content Security Policy (Astro)", cookie table extended.
 - Astro, consent and URLs (2026-12-08, card #1382): the consent prompt is
   shown only in the language of the page (German, English); on pages in other
   languages, or without a language, there is no prompt and no Google Analytics

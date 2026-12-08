@@ -4,6 +4,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { DEFAULT_LANGUAGE, isValidLanguage } from './languages.ts';
 
 export interface Translations {
   // Blog page
@@ -224,6 +225,23 @@ export function getConsentTexts(language: string | undefined, measurementId: str
   const texte = eigeneTexte(language) ?? eigeneTexte(basis) ?? CONSENT_TEXTS[basis] ?? null;
   if (!texte) return null;
   return { ...texte, text: texte.text.split('{id}').join(measurementId.replace(/^G-/, '')) };
+}
+
+/**
+ * Card 1430: the language a page is rendered in, from its path alone, so the
+ * middleware can decide on the CSP before the page renders. Same result as
+ * `pageLanguage` in layouts/BaseLayout.astro: the `[lang]/blog` routes pass
+ * their language, the `/blog` routes and the index (BlogIndex) pass
+ * DEFAULT_LANGUAGE, every other page falls back to the base of `locale`
+ * (`locale.split('_')[0]`, as in BaseLayout).
+ */
+export function seitenSprache(pfad: string, locale: string | undefined): string {
+  const segmente = pfad.split('/').filter(Boolean);
+  const blogRoute = (rest: string[]) =>
+    rest[0] === 'blog' && (rest.length <= 2 || (rest.length === 3 && (rest[1] === 'tag' || rest[1] === 'category')));
+  if (segmente.length === 0 || blogRoute(segmente)) return DEFAULT_LANGUAGE;
+  if (isValidLanguage(segmente[0]) && blogRoute(segmente.slice(1))) return segmente[0];
+  return (locale ?? '').split('_')[0];
 }
 
 /**

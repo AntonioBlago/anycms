@@ -14,6 +14,8 @@
  * the script text, and so its hash, stays the same for every page and site.
  */
 import { createHash } from 'node:crypto';
+import { GA_MEASUREMENT_ID, SITE_CONFIG } from '../data/site-config.ts';
+import { getConsentTexts, seitenSprache } from '../config/i18n.ts';
 
 /**
  * Sets the class `dark` on <html> before the first paint. Classic inline
@@ -51,12 +53,18 @@ export const THEME_SCHALTER_SKRIPT = `(function () {
 })();`;
 
 /**
- * Google Analytics only after consent (cards #15 and 1382). The measurement
- * id comes from `data-ga-id` on the script tag. Behaviour is unchanged from
- * card 1382; see components/common/CookieConsent.astro.
+ * Google Analytics only after consent (cards #15, 1382 and 1430). The
+ * measurement id comes from `data-ga-id` on the script tag. `data-ga-frei` is
+ * set only when this response's CSP allows the Google hosts (gaFreigabe
+ * below); without it the script never inserts gtag.js, because the browser
+ * would block it. The stored choice is mirrored into the cookie
+ * `anycms-consent` so the server can send the matching CSP with the next
+ * page view; see components/common/CookieConsent.astro.
  */
 export const EINWILLIGUNG_SKRIPT = `(function () {
-  var gaId = document.currentScript && document.currentScript.dataset ? document.currentScript.dataset.gaId : '';
+  var daten = document.currentScript && document.currentScript.dataset ? document.currentScript.dataset : {};
+  var gaId = daten.gaId || '';
+  var frei = daten.gaFrei !== undefined;
   var SCHLUESSEL = 'anycms-consent';
   var banner = document.getElementById('consent-banner');
   if (!gaId || !banner) return;
@@ -70,6 +78,18 @@ export const EINWILLIGUNG_SKRIPT = `(function () {
 
   function speichern(wert) {
     try { window.localStorage.setItem(SCHLUESSEL, wert); } catch (e) { /* storage blocked: this page only */ }
+  }
+
+  // Mirrors the stored choice into a host-only cookie (card 1430). Only
+  // granted or denied; without a readable choice the cookie goes (fail closed).
+  function spiegeln() {
+    var stand = lesen();
+    if (stand === 'granted' || stand === 'denied') {
+      document.cookie = SCHLUESSEL + '=' + stand + '; path=/; max-age=31536000; samesite=lax' +
+        (location.protocol === 'https:' ? '; secure' : '');
+    } else {
+      document.cookie = SCHLUESSEL + '=; path=/; max-age=0; samesite=lax';
+    }
   }
 
   function senden() { window.dataLayer.push(arguments); }
@@ -138,7 +158,10 @@ export const EINWILLIGUNG_SKRIPT = `(function () {
   function entscheiden(wert) {
     if (wert !== 'granted' && wert !== 'denied') return;
     speichern(wert);
-    if (wert === 'granted') laden();
+    spiegeln();
+    // Without data-ga-frei this page's CSP blocks gtag.js: measuring starts
+    // with the next page view, no reload.
+    if (wert === 'granted') { if (frei) laden(); }
     else {
       if (erlaubt) zustimmung('update', 'denied');
       erlaubt = false;
@@ -149,7 +172,8 @@ export const EINWILLIGUNG_SKRIPT = `(function () {
   }
 
   var stand = lesen();
-  if (stand === 'granted') laden();
+  spiegeln();
+  if (stand === 'granted') { if (frei) laden(); }
   else {
     // Without a stored choice, GA cookies from before (an older version
     // of this site, another tool) go as well.
@@ -207,3 +231,71 @@ export const CSP_KONFIGURATION = {
     resources: ["'self'", "'unsafe-inline'"],
   },
 };
+
+/**
+ * Card 1430: hosts the Google tag (gtag.js, GA4) needs, after Google's CSP
+ * guide for the Google tag. Only in a response whose request carries consent
+ * (gaFreigabe). `img-src` stays unset (unrestricted, so post images keep
+ * loading); setting it here would restrict every image to these hosts.
+ */
+export const GOOGLE_SKRIPT_HOSTS = ['https://*.googletagmanager.com'];
+export const GOOGLE_VERBINDUNG_HOSTS = [
+  'https://*.google-analytics.com',
+  'https://*.analytics.google.com',
+  'https://*.googletagmanager.com',
+];
+
+/** Name of the cookie that mirrors the stored consent (card 1430). */
+export const CONSENT_KEKS = 'anycms-consent';
+
+/** Key in Astro.locals / context.locals for the result of gaFreigabe. */
+export const GA_FREI_LOCAL = 'anycmsGaFrei';
+
+/**
+ * The one rule for the Google release in the CSP (card 1430). True only when
+ * all four hold: a measurement id is set (read at server start), the page
+ * language has consent texts, the path is not /admin or below, and the
+ * request cookie `anycms-consent` is exactly `granted` (already URI-decoded).
+ */
+export function gaFreigabe(
+  pfad: string,
+  keks: string | undefined,
+  gaId: string = GA_MEASUREMENT_ID,
+  locale: string | undefined = SITE_CONFIG.locale,
+): boolean {
+  if (!gaId) return false;
+  const klein = pfad.toLowerCase();
+  if (klein === '/admin' || klein.startsWith('/admin/')) return false;
+  if (keks !== 'granted') return false;
+  return getConsentTexts(seitenSprache(pfad, locale), gaId) !== null;
+}
+
+/**
+ * Adds the Google hosts to a policy Astro has built: appended to `script-src`
+ * (and `script-src-elem`, if present) and to `connect-src`. Everything else,
+ * including 'self' and the hashes, stays as it is. A directive that is
+ * missing is not created, so the result is never looser than intended.
+ *
+ * Why not `context.csp`: in Astro 7.4 the per-request CSP state only exists
+ * once the page renders; `context.csp.insert…` called in the middleware
+ * before `next()` is silently dropped, and the layout runs too late for a
+ * streamed header. So the middleware applies this to the finished header.
+ */
+export function richtlinieMitFreigabe(kopf: string): string {
+  const zusatz: Record<string, string[]> = {
+    'script-src': GOOGLE_SKRIPT_HOSTS,
+    'script-src-elem': GOOGLE_SKRIPT_HOSTS,
+    'connect-src': GOOGLE_VERBINDUNG_HOSTS,
+  };
+  return kopf
+    .split(';')
+    .map((teil) => {
+      const quellen = teil.trim().split(/\s+/).filter(Boolean);
+      const name = quellen[0]?.toLowerCase();
+      if (!name || !zusatz[name]) return teil.trim();
+      const neu = zusatz[name].filter((host) => !quellen.includes(host));
+      return [...quellen, ...neu].join(' ');
+    })
+    .filter(Boolean)
+    .join('; ');
+}

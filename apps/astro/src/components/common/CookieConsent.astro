@@ -9,7 +9,11 @@
  * script below inserts it only after "Allow statistics".
  *
  * The choice is kept in localStorage under `anycms-consent`, value "granted"
- * or "denied" and nothing else. "Cookie settings" in the footer
+ * or "denied" and nothing else. Card 1430 mirrors it into the host-only
+ * cookie `anycms-consent` (granted/denied, 365 days, SameSite=Lax, Secure on
+ * https), so the server sends the Google hosts in the CSP only with consent;
+ * gtag.js loads only where data-ga-frei says this response allows it, i.e.
+ * from the page view after "Allow statistics" on. "Cookie settings" in the footer
  * (data-consent-open) shows the prompt again. Declining, and a first visit
  * without a stored choice, removes _ga and every _ga_* for every path prefix
  * of the page, host-only and on each parent domain (never the bare TLD).
@@ -23,13 +27,16 @@ import { GA_MEASUREMENT_ID } from '../../data/site-config';
 import { getConsentTexts } from '../../config/i18n';
 // Card 1430: the script text is a constant (one source for script and CSP
 // hash); the measurement id arrives as data-ga-id on the tag.
-import { EINWILLIGUNG_SKRIPT } from '../../lib/csp';
+import { EINWILLIGUNG_SKRIPT, GA_FREI_LOCAL } from '../../lib/csp';
 
 export interface Props {
   lang?: string;
 }
 
 const texte = GA_MEASUREMENT_ID ? getConsentTexts(Astro.props.lang, GA_MEASUREMENT_ID) : null;
+// Card 1430: the middleware decided (gaFreigabe) whether this response's CSP
+// allows gtag.js; data-ga-frei tells the script, so both always agree.
+const gaFrei = (Astro.locals as Record<string, unknown>)[GA_FREI_LOCAL] === true;
 // Both buttons look the same: no choice is nudged.
 const knopf = 'min-h-11 px-4 py-2 text-sm text-text bg-background border border-text-muted rounded-full hover:bg-surface transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text';
 ---
@@ -56,6 +63,6 @@ const knopf = 'min-h-11 px-4 py-2 text-sm text-text bg-background border border-
         </div>
       </div>
     </div>
-    <script is:inline data-consent data-ga-id={GA_MEASUREMENT_ID} set:html={EINWILLIGUNG_SKRIPT} />
+    <script is:inline data-consent data-ga-id={GA_MEASUREMENT_ID} data-ga-frei={gaFrei ? '1' : undefined} set:html={EINWILLIGUNG_SKRIPT} />
   </>
 )}

@@ -343,7 +343,7 @@ function gaAnfragen(html) {
  */
 function seiteImBrowser(html, speicher, dose, optionen = {}) {
   const { host = 'blog.example.de', pfad = '/blog/rueckbildung-1', speicherWirft = false, gtagFehler = false, ohneSkriptErlaubt = false,
-    alleSkripte = false, systemDunkel = false } = optionen;
+    alleSkripte = false, systemDunkel = false, protokoll = 'http:' } = optionen;
   const consentTag = html.match(/<script data-consent\b([^>]*)>([\s\S]*?)<\/script>/);
   const skript = consentTag?.[2];
   if (!ohneSkriptErlaubt) assert.ok(skript, 'Einwilligungs-Skript <script data-consent> fehlt');
@@ -415,7 +415,16 @@ function seiteImBrowser(html, speicher, dose, optionen = {}) {
       else dose.set(schluessel, wert);
     },
   };
-  const window = { document, location: { hostname: host, pathname: pfad } };
+  // Karte 1430 K2.4: Reload- und Navigationsspion.
+  const navigiert = [];
+  const location = {
+    hostname: host, pathname: pfad, protocol: protokoll,
+    reload: () => navigiert.push('reload'),
+    assign: (u) => navigiert.push(`assign ${u}`),
+    replace: (u) => navigiert.push(`replace ${u}`),
+  };
+  Object.defineProperty(location, 'href', { get: () => `${protokoll}//${host}${pfad}`, set: (u) => navigiert.push(`href ${u}`) });
+  const window = { document, location };
   const speicherObjekt = {
     getItem: (k) => (speicher.has(k) ? speicher.get(k) : null),
     setItem: (k, v) => { speicher.set(k, String(v)); },
@@ -466,7 +475,7 @@ function seiteImBrowser(html, speicher, dose, optionen = {}) {
     for (const fn of handler.click) fn({ target: ziel });
   };
   const taste = (key) => { for (const fn of handler.keydown) fn({ key }); };
-  return { window, banner, footer, eingefuegt, geschrieben, fokus, klick, taste, klassen, themeKnopf, themeKlick };
+  return { window, banner, footer, eingefuegt, geschrieben, fokus, klick, taste, klassen, themeKnopf, themeKlick, navigiert };
 }
 
 /** data-Attribute eines Tags (Attributtext) als dataset, Namen in camelCase. */
@@ -622,7 +631,11 @@ async function farbTokens() {
  * Cookies, Bedienung per Tastatur. `html` ist eine ausgelieferte, übersetzte
  * Seite (DE oder EN) mit PUBLIC_GA_MEASUREMENT_ID=G-E2ETEST.
  */
-async function pruefeEinwilligung(html) {
+async function pruefeEinwilligung(html, freiHtml) {
+  // Karte 1430: `html` ohne Cookie abgerufen (Header streng, kein data-ga-frei),
+  // `freiHtml` dieselbe Seite mit Cookie anycms-consent=granted (data-ga-frei).
+  assert.doesNotMatch(html, /<script data-consent\b[^>]*\sdata-ga-frei\b/, 'k2.2: HTML ohne Cookie trägt data-ga-frei');
+  assert.match(freiHtml, /<script data-consent\b[^>]*\sdata-ga-frei\b/, 'k2.2: HTML mit Cookie granted ohne data-ga-frei');
   assert.deepEqual(gaAnfragen(html), [], 'Seite lädt Google Analytics ohne Einwilligung');
   assert.match(html, /<div id="consent-banner"[^>]*\shidden[\s>]/, 'Einwilligungsabfrage fehlt oder ist nicht standardmäßig versteckt');
   assert.match(html, /<button type="button" data-consent-open/, 'Footer ohne Link zum Widerruf (Cookie-Einstellungen)');
@@ -741,7 +754,21 @@ async function pruefeEinwilligung(html) {
   assert.equal(speicher.get('anycms-consent'), 'denied', 'k4.5: Escape hat die Entscheidung geändert');
   assert.equal(s.eingefuegt.length, 0, 'k4.5: Escape lädt gtag.js');
 
-  // Footer öffnet die Abfrage, Zustimmung (auch doppelt) lädt genau ein gtag.js.
+  // Karte 1430 K2.4/K2.5: Ohne data-ga-frei (Header ohne Google) speichert
+  // "erlauben" die Entscheidung und das Cookie und schließt, lädt aber nichts.
+  s.klick('data-consent-open');
+  s.klick('data-consent-choice', 'granted');
+  assert.equal(s.eingefuegt.length, 0, 'k2.4: gtag.js auf einer Seite ohne Freigabe eingefügt (CSP-Verletzung)');
+  assert.equal(s.banner.hidden, true, 'k2.4: Abfrage bleibt nach erlauben ohne Freigabe sichtbar');
+  assert.deepEqual(s.navigiert, [], 'k2.4: erlauben lädt neu oder navigiert');
+  assert.equal(s.window.document.activeElement, s.footer, 'k2.4: Fokus nach erlauben ohne Freigabe nicht am Footer-Button (#1382 K4.1)');
+  assert.equal(dose.get(KEKS_SPIEGEL), 'granted', 'k2.3: erlauben setzt das Cookie anycms-consent nicht');
+  // Dieselbe Abfolge auf HTML mit data-ga-frei (gespeichert denied, Cookie
+  // noch granted): Zustimmung, auch doppelt, lädt genau ein gtag.js.
+  speicher.set('anycms-consent', 'denied');
+  s = seiteImBrowser(freiHtml, speicher, dose);
+  assert.equal(s.eingefuegt.length, 0, 'k2.4: gtag.js trotz gespeicherter Ablehnung');
+  assert.equal(dose.get(KEKS_SPIEGEL), 'denied', 'k2.3: Cookie folgt nicht dem Speicher');
   s.klick('data-consent-open');
   s.klick('data-consent-choice', 'granted');
   s.klick('data-consent-choice', 'granted');
@@ -759,8 +786,8 @@ async function pruefeEinwilligung(html) {
   assert.ok(consent.length >= 1 && consent.at(-1).analytics_storage === 'granted', `k3.1: consent nach Zustimmung ${JSON.stringify(consent)}`);
   assert.ok(signaleOk(consent), `k3.1: Werbe-Signale nicht abgelehnt: ${JSON.stringify(consent)}`);
 
-  // Nächster Seitenaufruf mit Zustimmung: genau ein gtag.js, keine Abfrage.
-  s = seiteImBrowser(html, speicher, dose);
+  // Nächster Seitenaufruf mit Zustimmung (Cookie granted, also data-ga-frei): genau ein gtag.js, keine Abfrage.
+  s = seiteImBrowser(freiHtml, speicher, dose);
   assert.equal(s.banner.hidden, true, 'Abfrage erscheint trotz gespeicherter Zustimmung');
   assert.equal(s.eingefuegt.length, 1, 'Nach gespeicherter Zustimmung nicht genau ein gtag.js');
   // gtag.js setzt seine Cookies auf die Hauptdomain, auch mit eigenem Pfad; ein fremdes Cookie bleibt.
@@ -822,28 +849,129 @@ async function pruefeEinwilligung(html) {
   assert.ok(s.geschrieben.some((z) => /path=\/blog(;|$)/.test(z)), 'k3.2: kein Löschbefehl für path=/blog');
 
   // --- K3.10: werfender localStorage und geblocktes gtag.js ---
-  const wurfDose = new Map();
-  s = seiteImBrowser(html, new Map(), wurfDose, { speicherWirft: true });
+  // Karte 1430 K2.5: Einfügen auf HTML mit data-ga-frei geprüft (Cookie noch
+  // granted, Speicher jetzt gesperrt); das Cookie wird dabei gelöscht.
+  const wurfDose = new Map([[KEKS_SPIEGEL, 'granted']]);
+  s = seiteImBrowser(freiHtml, new Map(), wurfDose, { speicherWirft: true });
   assert.equal(s.eingefuegt.length, 0, 'k3.10: gtag.js bei werfendem Speicher ohne Klick eingefügt');
   assert.equal(s.banner.hidden, false, 'k3.10: Abfrage fehlt bei werfendem Speicher');
   s.klick('data-consent-choice', 'granted');
   assert.equal(s.eingefuegt.length, 1, 'k3.10: erlauben lädt bei werfendem Speicher kein gtag.js');
+  assert.equal(wurfDose.has(KEKS_SPIEGEL), false, 'k2.3: anycms-consent bleibt bei werfendem Speicher stehen');
   s = seiteImBrowser(html, new Map(), wurfDose, { speicherWirft: true });
   assert.equal(s.banner.hidden, false, 'k3.10: Abfrage fehlt beim nächsten Aufruf');
   assert.equal(s.eingefuegt.length, 0, 'k3.10: nächster Aufruf lädt gtag.js ohne Entscheidung');
   const blockDose = new Map();
-  s = seiteImBrowser(html, new Map([['anycms-consent', 'granted']]), blockDose, { gtagFehler: true });
+  s = seiteImBrowser(freiHtml, new Map([['anycms-consent', 'granted']]), blockDose, { gtagFehler: true });
   assert.equal(s.eingefuegt.length, 1, 'k3.10: gtag.js nicht eingefügt');
-  assert.deepEqual([...blockDose.keys()], [], 'k3.10: Cookie trotz geblocktem gtag.js');
+  // Karte 1430 K2.5: kein _ga-Cookie und kein anderes Cookie als der Spiegel aus K2.3.
+  assert.deepEqual([...blockDose.keys()].filter((k) => k !== KEKS_SPIEGEL), [], 'k3.10: Cookie trotz geblocktem gtag.js');
+  assert.ok(s.geschrieben.every(istSpiegelZeile), `k3.10: andere Cookie-Zeile als der Spiegel: ${s.geschrieben}`);
   s.klick('data-consent-open');
   assert.equal(s.banner.hidden, false, 'k3.10: Footer öffnet die Abfrage nach geblocktem gtag.js nicht');
+}
+
+/** Karte 1430 K2.3: Schlüssel des Spiegel-Cookies in der Cookie-Dose von seiteImBrowser (Host-Cookie, Pfad /). */
+const KEKS_SPIEGEL = 'anycms-consent|blog.example.de|/';
+
+/**
+ * K2.3: genau die Zeilen, die das Einwilligungs-Skript für anycms-consent
+ * schreiben darf: granted/denied für 365 Tage (auf https mit secure) oder
+ * das Löschen ohne Wert. Nie mit domain=.
+ */
+function istSpiegelZeile(zeile) {
+  return /^anycms-consent=(granted|denied); path=\/; max-age=31536000; samesite=lax(; secure)?$/.test(zeile)
+    || /^anycms-consent=; path=\/; max-age=0; samesite=lax$/.test(zeile);
+}
+
+/**
+ * K2.3: Das Skript spiegelt den Speicher in das Cookie. Läufe mit Speicher
+ * granted, denied, leer und werfend, auf http und https. Gibt die Befunde
+ * zurück (leer = bestanden), damit der Selbsttest sie nutzen kann.
+ */
+function keksSpiegelBefunde(html) {
+  const befunde = [];
+  const fall = (name, speicher, { wirft = false, protokoll = 'http:', erwartet }) => {
+    const dose = new Map([[KEKS_SPIEGEL, 'granted'], ['theme|blog.example.de|/', 'dark']]);
+    const s = seiteImBrowser(html, speicher, dose, { speicherWirft: wirft, protokoll });
+    const spiegel = s.geschrieben.filter((z) => z.startsWith('anycms-consent='));
+    if (JSON.stringify(spiegel) !== JSON.stringify(erwartet)) befunde.push(`${name}: ${JSON.stringify(spiegel)} statt ${JSON.stringify(erwartet)}`);
+    for (const z of s.geschrieben) {
+      if (/domain=/i.test(z) && z.startsWith('anycms-consent=')) befunde.push(`${name}: domain= in ${z}`);
+      if (/^_ga[^=]*=[^;]/.test(z)) befunde.push(`${name}: _ga mit Wert: ${z}`);
+      if (!istSpiegelZeile(z) && !/^_ga(_[A-Za-z0-9]+)?=;/.test(z)) befunde.push(`${name}: fremde Zeile ${z}`);
+    }
+    if (wirft && dose.get(KEKS_SPIEGEL) === 'granted') befunde.push(`${name}: granted bei werfendem Speicher`);
+  };
+  const zeile = (wert, sicher = false) => [`anycms-consent=${wert}; path=/; max-age=31536000; samesite=lax${sicher ? '; secure' : ''}`];
+  const loeschen = ['anycms-consent=; path=/; max-age=0; samesite=lax'];
+  fall('granted', new Map([['anycms-consent', 'granted']]), { erwartet: zeile('granted') });
+  fall('granted https', new Map([['anycms-consent', 'granted']]), { protokoll: 'https:', erwartet: zeile('granted', true) });
+  fall('denied', new Map([['anycms-consent', 'denied']]), { erwartet: zeile('denied') });
+  fall('denied https', new Map([['anycms-consent', 'denied']]), { protokoll: 'https:', erwartet: zeile('denied', true) });
+  fall('leer', new Map(), { erwartet: loeschen });
+  fall('fremder Wert', new Map([['anycms-consent', 'vielleicht']]), { erwartet: loeschen });
+  fall('werfend', new Map(), { wirft: true, erwartet: loeschen });
+  return befunde;
+}
+
+/**
+ * K2.4: Abläufe über echte Abrufe. „streng → erlauben → neuer Abruf mit
+ * Cookie“, „Speicher granted ohne data-ga-frei“ und „frei → ablehnen →
+ * neuer Abruf mit Cookie“, mit Fokus- und Reload-Spion.
+ */
+async function pruefeFreigabeAblauf(SITE, pfad) {
+  const abruf = async (keks) => {
+    const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: keks ? { Cookie: `anycms-consent=${keks}` } : {} });
+    assert.equal(antwort.status, 200, `k2.4: ${pfad} ergab ${antwort.status}`);
+    return { kopf: cspKopf(antwort, `k2.4 ${pfad}`), html: await antwort.text() };
+  };
+  const speicher = new Map();
+  const dose = new Map();
+  const streng = await abruf();
+  assert.deepEqual(pruefeRichtlinie(streng.kopf, { freigabe: false }), [], `k2.4: ${pfad} ohne Cookie`);
+  let s = seiteImBrowser(streng.html, speicher, dose, { pfad });
+  s.klick('data-consent-choice', 'granted');
+  assert.equal(s.eingefuegt.length, 0, `k2.4: ${pfad}: erlauben fügt ohne Freigabe gtag.js ein (CSP-Verletzung)`);
+  assert.equal(s.banner.hidden, true, `k2.4: ${pfad}: Abfrage nach erlauben sichtbar`);
+  assert.deepEqual(s.fokus, [], `k2.4: ${pfad}: Fokus wird nach erlauben beim ersten Besuch verschoben (#1382 K4.1)`);
+  assert.deepEqual(s.navigiert, [], `k2.4: ${pfad}: erlauben lädt neu oder navigiert`);
+  assert.equal(speicher.get('anycms-consent'), 'granted', `k2.4: ${pfad}: Entscheidung nicht gespeichert`);
+  assert.equal(dose.get(KEKS_SPIEGEL), 'granted', `k2.4: ${pfad}: Cookie nicht gesetzt`);
+
+  // Nächster Abruf mit diesem Cookie: Freigabe im Header und data-ga-frei, genau ein gtag.js.
+  const frei = await abruf(dose.get(KEKS_SPIEGEL));
+  assert.deepEqual(pruefeRichtlinie(frei.kopf, { freigabe: true }), [], `k2.4: ${pfad} mit Cookie granted: ${frei.kopf}`);
+  assert.match(frei.html, /<script data-consent\b[^>]*\sdata-ga-frei\b/, `k2.4: ${pfad} mit Cookie granted ohne data-ga-frei`);
+  s = seiteImBrowser(frei.html, speicher, dose, { pfad });
+  assert.equal(s.eingefuegt.length, 1, `k2.4: ${pfad}: freigegebene Seite fügt nicht genau ein gtag.js ein`);
+  assert.equal(s.eingefuegt[0].src, 'https://www.googletagmanager.com/gtag/js?id=G-E2ETEST', `k2.4: ${pfad}: falsches gtag.js`);
+
+  // Speicher granted, HTML ohne data-ga-frei (Cookie gesperrt oder noch nicht gesendet): nichts, kein Wurf.
+  s = seiteImBrowser(streng.html, new Map([['anycms-consent', 'granted']]), new Map(), { pfad });
+  assert.equal(s.eingefuegt.length, 0, `k2.4: ${pfad}: Speicher granted ohne data-ga-frei fügt gtag.js ein`);
+  assert.equal(s.banner.hidden, true, `k2.4: ${pfad}: Abfrage trotz gespeicherter Zustimmung`);
+
+  // Frei → Ablehnen → nächster Abruf streng.
+  s = seiteImBrowser(frei.html, speicher, dose, { pfad });
+  s.klick('data-consent-open');
+  s.klick('data-consent-choice', 'denied');
+  assert.equal(s.window['ga-disable-G-E2ETEST'], true, `k2.4: ${pfad}: Ablehnen setzt ga-disable nicht`);
+  assert.equal(dose.get(KEKS_SPIEGEL), 'denied', `k2.4: ${pfad}: Ablehnen setzt das Cookie nicht auf denied`);
+  assert.deepEqual(s.navigiert, [], `k2.4: ${pfad}: Ablehnen lädt neu oder navigiert`);
+  const danach = await abruf(dose.get(KEKS_SPIEGEL));
+  assert.doesNotMatch(danach.kopf, /googletagmanager/, `k2.4: ${pfad}: nach Ablehnen nennt der Header Google`);
+  assert.deepEqual(pruefeRichtlinie(danach.kopf, { freigabe: false }), [], `k2.4: ${pfad}: nach Ablehnen nicht streng`);
+  assert.doesNotMatch(danach.html, /<script data-consent\b[^>]*\sdata-ga-frei\b/, `k2.4: ${pfad}: nach Ablehnen data-ga-frei im HTML`);
 }
 
 /**
  * K3.2: Löschzeilen des Skripts tragen keinen Wert, nie domain=.de und keine
  * Domain außerhalb der Kette blog.example.de, example.de.
  */
-function pruefeLoeschzeilen(zeilen, schritt) {
+function pruefeLoeschzeilen(alleZeilen, schritt) {
+  // Karte 1430 K2.5: die Spiegel-Zeile aus K2.3 ist erlaubt, alles andere bleibt geprüft.
+  const zeilen = alleZeilen.filter((z) => !istSpiegelZeile(z));
   assert.ok(zeilen.length > 0, `k3.2: ${schritt}: kein Löschbefehl geschrieben`);
   for (const zeile of zeilen) {
     assert.match(zeile, /^_ga(_[A-Za-z0-9]+)?=;/, `k3.2: ${schritt}: Cookie mit Wert oder fremdem Namen: ${zeile}`);
@@ -923,6 +1051,9 @@ const CSP_ADMIN_PFADE = ['/admin', '/admin/posts', '/admin/new', '/admin/images'
   '/admin/categories', '/admin/tags', '/admin/comments', '/admin/settings'];
 const HASH_QUELLE = /^'sha(256|384|512)-[A-Za-z0-9+/]+={0,2}'$/;
 const GOOGLE_IM_KOPF = /google|gstatic|doubleclick|G-[A-Z0-9]{4,}/i;
+/** K2.1: Hosts der Freigabe (Googles CSP-Leitfaden für den Google-Tag), unabhängig von src/lib/csp.ts notiert. */
+const GOOGLE_SKRIPT = ['https://*.googletagmanager.com'];
+const GOOGLE_VERBINDUNG = ['https://*.google-analytics.com', 'https://*.analytics.google.com', 'https://*.googletagmanager.com'];
 
 /** CSP-Hashquelle (mit Anführungszeichen) eines Skript-Textes, wie der Browser sie bildet. */
 function hashQuelle(text) {
@@ -964,8 +1095,9 @@ function richtlinie(kopf) {
  * ganzen Header. Die Freigabe (K2.1) folgt mit Meilenstein 2.
  */
 function pruefeRichtlinie(kopf, { freigabe = false } = {}) {
-  assert.equal(freigabe, false, 'pruefeRichtlinie: die Freigabe kommt mit Meilenstein 2');
   const befunde = [];
+  // K2.1: mit Freigabe zusätzlich genau diese Hosts, sonst keinen.
+  const skriptHosts = freigabe ? GOOGLE_SKRIPT : [];
   const { direktiven, doppelt } = richtlinie(kopf);
   for (const n of doppelt) befunde.push(`${n} doppelt`);
   const genau = (name, erlaubt) => {
@@ -978,8 +1110,9 @@ function pruefeRichtlinie(kopf, { freigabe = false } = {}) {
     if (!q) { if (pflicht) befunde.push(`${name} fehlt`); return; }
     if (!q.includes("'self'")) befunde.push(`${name} ohne 'self'`);
     for (const quelle of q) {
-      if (quelle !== "'self'" && !HASH_QUELLE.test(quelle)) befunde.push(`${name} enthält ${quelle}`);
+      if (quelle !== "'self'" && !HASH_QUELLE.test(quelle) && !skriptHosts.includes(quelle)) befunde.push(`${name} enthält ${quelle}`);
     }
+    for (const host of skriptHosts) if (!q.includes(host)) befunde.push(`${name} ohne ${host} trotz Freigabe`);
   };
   skriptQuellen('script-src', true);
   skriptQuellen('script-src-elem', false);
@@ -988,7 +1121,7 @@ function pruefeRichtlinie(kopf, { freigabe = false } = {}) {
   genau('object-src', ["'none'"]);
   const basis = direktiven.get('base-uri');
   if (!basis || basis.length !== 1 || !["'self'", "'none'"].includes(basis[0])) befunde.push(`base-uri ist "${basis?.join(' ') ?? 'nicht gesetzt'}"`);
-  genau('connect-src', ["'self'"]);
+  genau('connect-src', freigabe ? ["'self'", ...GOOGLE_VERBINDUNG] : ["'self'"]);
   genau('style-src', ["'self'", "'unsafe-inline'"]);
   for (const name of ['style-src-elem', 'style-src-attr']) {
     for (const quelle of direktiven.get(name) ?? []) {
@@ -996,8 +1129,19 @@ function pruefeRichtlinie(kopf, { freigabe = false } = {}) {
     }
   }
   if (direktiven.has('font-src')) genau('font-src', ["'self'"]);
-  const google = kopf.match(GOOGLE_IM_KOPF);
-  if (google) befunde.push(`Header nennt ${google[0]}`);
+  if (freigabe) {
+    // Google nur in script-src(-elem) und connect-src, die Mess-ID nie.
+    const id = kopf.match(/G-[A-Z0-9]{4,}/i);
+    if (id) befunde.push(`Header nennt die Mess-ID ${id[0]}`);
+    for (const [name, quellen] of direktiven) {
+      if (['script-src', 'script-src-elem', 'connect-src'].includes(name)) continue;
+      const google = quellen.join(' ').match(GOOGLE_IM_KOPF);
+      if (google) befunde.push(`${name} nennt ${google[0]}`);
+    }
+  } else {
+    const google = kopf.match(GOOGLE_IM_KOPF);
+    if (google) befunde.push(`Header nennt ${google[0]}`);
+  }
   return befunde;
 }
 
@@ -1021,6 +1165,20 @@ function selbsttestRichtlinie() {
     [`style-src mit ${FONT_CDN[0]}`, ersetze('style-src', `style-src 'self' 'unsafe-inline' https://${FONT_CDN[0]}`)],
   ]) {
     assert.ok(pruefeRichtlinie(kopf).length > 0, `k1.2: Selbsttest meldet ${fall} nicht`);
+  }
+  // K2.1: die Freigabe-Richtlinie besteht nur mit genau den Google-Hosts.
+  const frei = ersetze('script-src', `script-src 'self' ${hashQuelle('console.log(1)')} ${GOOGLE_SKRIPT.join(' ')}`)
+    .replace("connect-src 'self'", `connect-src 'self' ${GOOGLE_VERBINDUNG.join(' ')}`);
+  assert.deepEqual(pruefeRichtlinie(frei, { freigabe: true }), [], `k2.1: Selbsttest meldet die Freigabe-Richtlinie: ${pruefeRichtlinie(frei, { freigabe: true })}`);
+  assert.ok(pruefeRichtlinie(frei).length > 0, 'k2.1: Selbsttest: Google-Host ohne Freigabe nicht gemeldet');
+  for (const [fall, kopf] of [
+    ['Freigabe ohne Google-Hosts', gut],
+    ["Freigabe ohne 'self'", frei.replace("script-src 'self' ", 'script-src ')],
+    ['Mess-ID im Header', `${frei}; img-src G-E2ETEST`],
+    ['Google in style-src', frei.replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://www.googletagmanager.com")],
+    ['weiterer Host in script-src', frei.replace("script-src 'self'", "script-src 'self' https://cdn.example.org")],
+  ]) {
+    assert.ok(pruefeRichtlinie(kopf, { freigabe: true }).length > 0, `k2.1: Selbsttest meldet ${fall} nicht`);
   }
 }
 
@@ -1242,6 +1400,51 @@ async function pruefeCspMeilenstein1(SITE, lauf, { adminKeks, bedienung = false,
     }
   }
   return seiten;
+}
+
+/**
+ * Karte 1430, Meilenstein 2, K2.1 und K2.2: Tabellentest über die neun Pfade
+ * aus K1.1 je Cookie-Wert. Google steht nur bei `granted` auf den
+ * `freiePfade` im Header, und data-ga-frei im HTML läuft genau mit dem Header
+ * gleich. Dazu liefert seitenSprache(pfad, locale) dasselbe wie <html lang>.
+ * `granted%3Bx%3D1` kommt bei Astro dekodiert als `granted;x=1` an.
+ */
+async function pruefeFreigabeTabelle(SITE, lauf, { freiePfade, leere404 = [], cwd = process.cwd(), env = process.env }) {
+  const KEKSE = [null, 'denied', 'GRANTED', 'granted%3Bx%3D1', 'granted'];
+  const pfade = CSP_PFADE.filter((p) => !leere404.includes(p));
+  const sprachen = JSON.parse(tsAufruf(`import { seitenSprache } from ${JSON.stringify(path.resolve('src/config/i18n.ts'))};
+    import { SITE_CONFIG } from ${JSON.stringify(path.resolve('src/data/site-config.ts'))};
+    console.log(JSON.stringify(${JSON.stringify(pfade)}.map((p) => seitenSprache(p, SITE_CONFIG.locale))));`, { cwd, env }));
+  for (const [i, pfad] of pfade.entries()) {
+    for (const keks of KEKSE) {
+      const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: keks ? { Cookie: `anycms-consent=${keks}` } : {} });
+      const kopf = cspKopf(antwort, `${lauf} ${pfad} (Cookie ${keks})`);
+      const html = await antwort.text();
+      const erwartet = keks === 'granted' && freiePfade.includes(pfad);
+      const fall = `${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: erwartet }), [], `k2.1: ${fall}: ${kopf}`);
+      assert.doesNotMatch(kopf, /G-E2ETEST/i, `k2.1: ${fall}: Header nennt die Mess-ID`);
+      assert.deepEqual(inlineSkripteGedeckt(html, kopf, SITE), [], `k2.1: ${fall}: Inline-Skripte nicht gedeckt`);
+      const htmlFrei = /<script data-consent\b[^>]*\sdata-ga-frei\b/.test(html);
+      assert.equal(htmlFrei, /googletagmanager/.test(kopf), `k2.2: ${fall}: Header und data-ga-frei laufen auseinander`);
+      assert.equal(htmlFrei, erwartet, `k2.2: ${fall}: data-ga-frei ist ${htmlFrei}, erwartet ${erwartet}`);
+      if (keks === null) {
+        const lang = html.match(/<html[^>]*\blang="([^"]*)"/)?.[1];
+        assert.equal(sprachen[i], lang, `k2.2: ${lauf} ${pfad}: seitenSprache ${sprachen[i]}, <html lang="${lang}">`);
+      }
+    }
+  }
+}
+
+/** K2.3 Selbsttest: ein Spiegel mit domain= und einer, der bei werfendem Speicher granted setzt, fallen auf. */
+function selbsttestKeksSpiegel(html) {
+  assert.deepEqual(keksSpiegelBefunde(html), [], `k2.3: ${keksSpiegelBefunde(html).join('; ')}`);
+  const mitDomain = html.replace("'; path=/; max-age=31536000", "'; domain=.example.de; path=/; max-age=31536000");
+  assert.notEqual(mitDomain, html, 'k2.3: Selbsttest findet die Cookie-Zeile im Skript nicht');
+  assert.ok(keksSpiegelBefunde(mitDomain).length > 0, 'k2.3: Selbsttest meldet domain= nicht');
+  const immerGranted = html.replace("if (stand === 'granted' || stand === 'denied') {", "stand = 'granted'; if (true) {");
+  assert.notEqual(immerGranted, html, 'k2.3: Selbsttest findet die Bedingung im Skript nicht');
+  assert.ok(keksSpiegelBefunde(immerGranted).some((b) => /werfend/.test(b)), 'k2.3: Selbsttest meldet granted bei werfendem Speicher nicht');
 }
 
 /** Legt einen Temp-Ordner mit public/data/i18n/translations.json (oder ohne) an. */
@@ -1588,11 +1791,21 @@ async function urlsUndEinwilligung(PORT) {
     assert.equal(mitAbfrage.ort, '/blog?seite=2', 'Query-String geht bei der Weiterleitung verloren');
 
     // --- K1: Einwilligung, auf Englisch und auf Deutsch -----------------------
-    await pruefeEinwilligung(beitragsSeite);
+    // Karte 1430: dieselbe Seite mit Cookie granted trägt data-ga-frei (K2.5).
+    const mitZustimmung = async (pfad) => (await fetch(`${SITE}${pfad}`, { headers: { Cookie: 'anycms-consent=granted' } })).text();
+    await pruefeEinwilligung(beitragsSeite, await mitZustimmung('/blog/rueckbildung-1'));
     const deutsch = seiten['/de/blog/category/rueckbildung-tipps'];
     assert.match(deutsch, /Cookie-Einstellungen/, 'Deutsche Seite ohne deutschen Widerruf-Link');
     assert.match(deutsch, /bis zu 2 Jahre gespeichert/, 'Deutsche Abfrage nennt die Speicherdauer nicht');
-    await pruefeEinwilligung(deutsch);
+    await pruefeEinwilligung(deutsch, await mitZustimmung('/de/blog/category/rueckbildung-tipps'));
+
+    // --- Karte 1430, Meilenstein 2: Einwilligung steuert die Richtlinie ---------
+    selbsttestKeksSpiegel(beitragsSeite);
+    assert.deepEqual(keksSpiegelBefunde(deutsch), [], 'k2.3: Cookie-Spiegel auf der deutschen Seite');
+    await pruefeFreigabeTabelle(SITE, 'urlsUndEinwilligung', {
+      freiePfade: ['/', '/blog', '/blog/rueckbildung-1', '/404', '/about', '/de/blog/category/rueckbildung-tipps'],
+    });
+    for (const pfad of ['/blog/rueckbildung-1', '/de/blog/category/rueckbildung-tipps']) await pruefeFreigabeAblauf(SITE, pfad);
 
     // --- K3.4: Widerruf auf jeder übersetzten Seite mit Footer ----------------
     const uebersetzt = {};
@@ -2315,6 +2528,13 @@ async function ohneDaten(PORT) {
     await pruefeCspMeilenstein1(SITE, 'ohneDaten', {
       adminKeks: keks,
       leere404: ['/blog/rueckbildung-1', '/fr/blog/rueckbildung-fr', '/he/blog/rueckbildung-he'],
+    });
+    // Karte 1430, Meilenstein 2: ohne Mess-ID nie eine Google-Freigabe, auch mit Cookie granted.
+    await pruefeFreigabeTabelle(SITE, 'ohneDaten', {
+      freiePfade: [],
+      leere404: ['/blog/rueckbildung-1', '/fr/blog/rueckbildung-fr', '/he/blog/rueckbildung-he'],
+      cwd: ordner,
+      env,
     });
     const speichern = await fetch(`${SITE}/api/settings`, {
       method: 'POST',
