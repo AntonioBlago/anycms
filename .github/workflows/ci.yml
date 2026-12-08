@@ -207,6 +207,40 @@ jobs:
           echo "GET //evil.com/: Location: '$ort' (erwartet keine oder ohne evil.com)"
           case "$ort" in *evil.com*) fehler=1 ;; esac
           [ "$fehler" = 0 ] || { docker logs app; exit 1; }
+      # Karte 1430 (K4.1): jede HTML-Seite trägt eine CSP mit script-src 'self',
+      # ohne 'unsafe-inline', ohne * und ohne Google. Das Image hat keine
+      # Mess-ID; ein zweiter Start setzt sie erst zur Laufzeit. Dann nennt nur
+      # / mit Cookie anycms-consent=granted Google, nicht / ohne Cookie und
+      # nicht /admin/login mit Cookie.
+      - name: CSP-Kopf
+        if: matrix.app == 'astro'
+        run: |
+          csp() { curl -s -o /dev/null -D - "$@" | tr -d '\r' | sed -n 's/^content-security-policy: *//Ip'; }
+          fehler=0
+          streng() {
+            skript=$(printf '%s\n' "$2" | tr ';' '\n' | sed -n 's/^ *script-src  *//p')
+            echo "$1: script-src $skript"
+            [ -n "$2" ] || { echo "  ohne content-security-policy"; fehler=1; }
+            case " $skript " in *" 'self' "*) ;; *) echo "  script-src ohne 'self'"; fehler=1 ;; esac
+            case "$skript" in *unsafe-inline*) echo "  script-src mit 'unsafe-inline'"; fehler=1 ;; esac
+            case " $skript " in *" * "*) echo "  script-src mit *"; fehler=1 ;; esac
+            if printf '%s' "$2" | grep -qi google; then echo "  Header nennt Google"; fehler=1; fi
+          }
+          streng "GET /" "$(csp http://127.0.0.1:8080/)"
+          streng "GET /404" "$(csp http://127.0.0.1:8080/404)"
+          streng "GET /admin/login" "$(csp http://127.0.0.1:8080/admin/login)"
+          streng "GET / mit Cookie granted (ohne Mess-ID)" "$(csp -H 'Cookie: anycms-consent=granted' http://127.0.0.1:8080/)"
+          docker run -d --name app-ga -p 8081:8080 -e PUBLIC_GA_MEASUREMENT_ID=G-E2ETEST anycms-${{ matrix.app }}
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null http://127.0.0.1:8081/ && break
+            sleep 1
+          done
+          frei=$(csp -H 'Cookie: anycms-consent=granted' http://127.0.0.1:8081/)
+          echo "GET / mit Mess-ID und Cookie granted: $frei"
+          case "$frei" in *googletagmanager*) ;; *) echo "  Mess-ID zur Laufzeit ignoriert, kein Google-Host"; fehler=1 ;; esac
+          streng "GET / mit Mess-ID ohne Cookie" "$(csp http://127.0.0.1:8081/)"
+          streng "GET /admin/login mit Mess-ID und Cookie granted" "$(csp -H 'Cookie: anycms-consent=granted' http://127.0.0.1:8081/admin/login)"
+          [ "$fehler" = 0 ] || { docker logs app; docker logs app-ga; exit 1; }
 
   hygiene:
     runs-on: ubuntu-latest
@@ -274,3 +308,13 @@ jobs:
       - name: Keine Font-CDN in den Startern
         run: |
           ! git grep -nE 'fonts\.(googleapis|gstatic)\.com' -- apps packages
+      # Karte 1430 (K3.1, K4.2): die CSP erlaubt keine Inline-Handler, und
+      # define:vars rendert Skripte, die Astro nicht hasht.
+      - name: Keine Inline-Handler im Astro-Starter
+        run: |
+          ! git grep -nE "\son[a-z]+\s*=\s*[\"'{\`]" -- apps/astro/src && ! git grep -n "define:vars" -- apps/astro/src
+      # Karte 1430 (K3.3, K4.2): Astros CSP unterstützt den Client-Router
+      # nicht, auch nicht im Admin.
+      - name: Kein Client-Router im Astro-Starter
+        run: |
+          ! git grep -nE "astro:transitions|ClientRouter|ViewTransitions" -- apps/astro/src

@@ -91,7 +91,9 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
   event handlers and no `define:vars` any more (buttons carry `data-action`,
   one delegated listener per page; author data as an escaped JSON block, post
   titles URI-encoded in `data-title`), no client-side router; dialogs close
-  with Escape and return focus.
+  with Escape and return focus. CI: Docker smoke test step "CSP-Kopf" (also
+  with the measurement id set only at runtime), hygiene steps "Keine
+  Inline-Handler im Astro-Starter" and "Kein Client-Router im Astro-Starter".
 - Astro, consent and URLs (2026-12-08, card #1382): the consent prompt is
   shown only in the language of the page (German, English); on pages in other
   languages, or without a language, there is no prompt and no Google Analytics
