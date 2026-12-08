@@ -222,6 +222,10 @@ export const CSP_KONFIGURATION = {
     "object-src 'none'",
     "base-uri 'self'",
     "connect-src 'self'",
+    // Card 1492 K3.1: only this origin may frame public pages. Admin pages
+    // get 'none' in the middleware (richtlinieMitRahmen). Header only: the
+    // browser ignores frame-ancestors in a <meta> CSP.
+    "frame-ancestors 'self'",
   ],
   scriptDirective: {
     resources: ["'self'"],
@@ -239,10 +243,21 @@ export const CSP_KONFIGURATION = {
  * loading); setting it here would restrict every image to these hosts.
  */
 export const GOOGLE_SKRIPT_HOSTS = ['https://*.googletagmanager.com'];
+/**
+ * Card 1492 K2.1: connect-src hosts, word for word from Google's CSP guide,
+ * table "Google Analytics without any Ads features":
+ * https://developers.google.com/tag-platform/security/guides/csp
+ * (retrieved 2026-12-08, per boss decision on card 1492, addendum R2).
+ *   connect-src: https://www.googletagmanager.com https://*.google-analytics.com https://*.google.com
+ * `https://*.analytics.google.com` is not in that table and is gone. No Ads or
+ * Signals hosts (doubleclick, googlesyndication, *.google.<TLD>), no frame
+ * directive for Google. img-src stays unset (see above), so the guide's
+ * img-src hosts are already allowed.
+ */
 export const GOOGLE_VERBINDUNG_HOSTS = [
+  'https://www.googletagmanager.com',
   'https://*.google-analytics.com',
-  'https://*.analytics.google.com',
-  'https://*.googletagmanager.com',
+  'https://*.google.com',
 ];
 
 /** Name of the cookie that mirrors the stored consent (card 1430). */
@@ -264,10 +279,73 @@ export function gaFreigabe(
   locale: string | undefined = SITE_CONFIG.locale,
 ): boolean {
   if (!gaId) return false;
-  const klein = pfad.toLowerCase();
-  if (klein === '/admin' || klein.startsWith('/admin/')) return false;
+  if (istAdminPfad(pfad)) return false;
   if (keks !== 'granted') return false;
   return getConsentTexts(seitenSprache(pfad, locale), gaId) !== null;
+}
+
+/** /admin or below (case-insensitive), not /administrator or /admins. */
+export function istAdminPfad(pfad: string): boolean {
+  const klein = pfad.toLowerCase();
+  return klein === '/admin' || klein.startsWith('/admin/');
+}
+
+/**
+ * Card 1492 K1.1: the one rule for "this page's HTML or CSP depends on the
+ * cookie anycms-consent". True exactly when consent would release Google on
+ * this path (gaFreigabe with `granted`): a measurement id is set, the page
+ * language has consent texts, the path is not /admin. Then the response
+ * differs by cookie, whatever the cookie of this request is.
+ */
+export function einwilligungsabhaengig(
+  pfad: string,
+  gaId: string = GA_MEASUREMENT_ID,
+  locale: string | undefined = SITE_CONFIG.locale,
+): boolean {
+  return gaFreigabe(pfad, 'granted', gaId, locale);
+}
+
+/** Splits a comma-separated header into trimmed, non-empty entries. */
+function kopfListe(wert: string | null | undefined): string[] {
+  return (wert ?? '').split(',').map((teil) => teil.trim()).filter(Boolean);
+}
+
+/**
+ * Card 1492 K1.4: merges the cache headers of a response that depends on the
+ * consent cookie, so no shared cache (proxy, CDN) stores it. Pure function.
+ * Cache-Control: drops `public`, `s-maxage=…` and `proxy-revalidate`, adds
+ * `private`, keeps every other directive as it is (no-store, no-cache,
+ * max-age=…); a missing header becomes `private`. Never adds `no-store` or
+ * `max-age=0` (K1.7: the back/forward cache stays usable).
+ * Vary: appends `Cookie` once (case-insensitive), keeps the other entries,
+ * and leaves `Vary: *` unchanged.
+ */
+export function cacheKopfPrivat(
+  cacheControl: string | null | undefined,
+  vary: string | null | undefined,
+): { cacheControl: string; vary: string } {
+  const geteilt = /^(public|proxy-revalidate|s-maxage(=.*)?)$/i;
+  const anweisungen = kopfListe(cacheControl).filter((a) => !geteilt.test(a));
+  if (!anweisungen.some((a) => a.toLowerCase() === 'private')) anweisungen.unshift('private');
+  const eintraege = kopfListe(vary);
+  const ohneCookie = eintraege.some((e) => e === '*' || e.toLowerCase() === 'cookie');
+  return {
+    cacheControl: anweisungen.join(', '),
+    vary: (ohneCookie ? eintraege : [...eintraege, 'Cookie']).join(', '),
+  };
+}
+
+/**
+ * Card 1492 K3.1/K3.2: sets `frame-ancestors` in a finished policy. On /admin
+ * and below the value is replaced by 'none' (clickjacking on login and forms);
+ * elsewhere the configured 'self' stays. A missing directive is added, a
+ * duplicate is dropped, so the header carries exactly one.
+ */
+export function richtlinieMitRahmen(kopf: string, pfad: string): string {
+  const wert = istAdminPfad(pfad) ? "'none'" : "'self'";
+  const teile = kopf.split(';').map((teil) => teil.trim()).filter(Boolean)
+    .filter((teil) => teil.split(/\s+/)[0].toLowerCase() !== 'frame-ancestors');
+  return [...teile, `frame-ancestors ${wert}`].join('; ');
 }
 
 /**
