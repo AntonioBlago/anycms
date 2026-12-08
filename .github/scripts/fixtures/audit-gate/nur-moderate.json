@@ -1,0 +1,77 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "paket-m": {
+      "name": "paket-m",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1,
+          "name": "paket-m",
+          "dependency": "paket-m",
+          "title": "Testbefund GHSA-xxxx-xxxx-0004",
+          "url": "https://github.com/advisories/GHSA-xxxx-xxxx-0004",
+          "severity": "moderate",
+          "cwe": [],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": "<9.9.9"
+        }
+      ],
+      "effects": [],
+      "range": "<9.9.9",
+      "nodes": [
+        "node_modules/paket-m"
+      ],
+      "fixAvailable": false
+    },
+    "paket-l": {
+      "name": "paket-l",
+      "severity": "low",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1,
+          "name": "paket-l",
+          "dependency": "paket-l",
+          "title": "Testbefund GHSA-xxxx-xxxx-0005",
+          "url": "https://github.com/advisories/GHSA-xxxx-xxxx-0005",
+          "severity": "low",
+          "cwe": [],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": "<9.9.9"
+        }
+      ],
+      "effects": [],
+      "range": "<9.9.9",
+      "nodes": [
+        "node_modules/paket-l"
+      ],
+      "fixAvailable": false
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 1,
+      "moderate": 1,
+      "high": 0,
+      "critical": 0,
+      "total": 2
+    },
+    "dependencies": {
+      "prod": 12,
+      "dev": 0,
+      "optional": 0,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 12
+    }
+  }
+}

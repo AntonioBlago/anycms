@@ -97,6 +97,24 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
   Docker smoke test checks the `Location` header of `/blog/` and
   `//evil.com/`, hygiene steps "Eine Slug-Funktion" and "Kein Client-Router im
   öffentlichen Layout".
+- Security, npm audit (card #1409): cause of the gap between CI and local
+  runs: the Astro starter was never audited in CI (the old step had
+  `if: matrix.app == 'nextjs'`, fixed in PR #19). Versions now in the Astro
+  lockfile: astro 7.4.14, `@astrojs/node` 11.1.15, sharp 0.35.6, vite 8.4.2
+  (major upgrade in #1450). `npm audit --omit=dev --audit-level=high` finds
+  nothing in `apps/astro`, `apps/nextjs` and `packages/ai-automation-connector`,
+  and `.github/audit-allowlist.json` is empty (`{}`), so there is no known
+  exception. The sentence "Still open and only fixable with a major upgrade"
+  in the entry below is outdated since #1450. Breaking change for cloned
+  copies of the Astro starter: astro 5 to 7 and `@astrojs/node` 9 to 11,
+  Node 22.23.4 or newer is required; migration steps in
+  [apps/astro/CHANGELOG.md](apps/astro/CHANGELOG.md). The audit gate now
+  prints a first log line with node and npm version and the count per
+  severity (so CI and local runs can be compared), reports an outdated
+  exception as a `::warning::` annotation, fails closed on empty, broken or
+  contradictory reports and on a malformed allowlist, and has a self-test
+  without network (`node --test .github/scripts/audit-gate.test.mjs`, new CI
+  step "Audit-Gate Selbsttest" in the `connector` job).
 - Security (npm audit, production dependencies): CI audits the Astro starter
   now too. Before, the audit step ran only for Next.js (`if: matrix.app ==
   'nextjs'`), so the Astro lockfile was never checked in CI. One script,

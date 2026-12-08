@@ -1,0 +1,5 @@
+{
+  "apps/astro": {
+    "CVE-2024-12345": "Selbsttest: keine GHSA-ID"
+  }
+}

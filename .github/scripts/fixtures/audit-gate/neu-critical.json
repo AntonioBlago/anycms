@@ -1,0 +1,50 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "paket-c": {
+      "name": "paket-c",
+      "severity": "critical",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1,
+          "name": "paket-c",
+          "dependency": "paket-c",
+          "title": "Testbefund GHSA-xxxx-xxxx-0003",
+          "url": "https://github.com/advisories/GHSA-xxxx-xxxx-0003",
+          "severity": "critical",
+          "cwe": [],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": "<9.9.9"
+        }
+      ],
+      "effects": [],
+      "range": "<9.9.9",
+      "nodes": [
+        "node_modules/paket-c"
+      ],
+      "fixAvailable": false
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 1,
+      "total": 1
+    },
+    "dependencies": {
+      "prod": 12,
+      "dev": 0,
+      "optional": 0,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 12
+    }
+  }
+}

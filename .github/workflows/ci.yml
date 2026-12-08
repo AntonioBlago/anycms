@@ -21,6 +21,10 @@ jobs:
       - name: Connector bauen und testen
         working-directory: packages/ai-automation-connector
         run: npm ci && npm run build && npm test
+      # Karte 1409: Das Gate muss nachweislich rot werden können, bevor es
+      # grün meldet. Fixtures statt Registry, also ohne Netz.
+      - name: Audit-Gate Selbsttest
+        run: node --test .github/scripts/audit-gate.test.mjs
       - name: Keine neue Sicherheitslücke (high)
         run: node .github/scripts/audit-gate.mjs packages/ai-automation-connector high
 
