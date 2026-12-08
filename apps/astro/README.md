@@ -372,6 +372,27 @@ This template supports **12 languages** out of the box with automatic routing an
 
 Edit `src/config/languages.ts` to add language definitions, and add translations to `public/data/i18n/translations.json`.
 
+## Privacy
+
+**Fonts.** Bebas Neue and Inter ship with the starter as woff2 files (subsets
+latin and latin-ext) in `public/fonts/` and are declared with `@font-face` in
+`src/assets/styles/fonts.css`. A page view opens no connection to Google Fonts
+or any other third party, so no visitor IP address is passed on to third
+parties. Your own website sees the IP address, as with every request.
+Only `inter-latin.woff2` is preloaded; the latin-ext files load only on pages
+that use such characters.
+
+The fonts are licensed under the SIL Open Font License 1.1, see
+`public/fonts/OFL.txt`. To add or replace a font, put its woff2 files in
+`public/fonts/` with its licence file next to them, change the `@font-face`
+blocks in `fonts.css`, and never link a stylesheet or font from a CDN. The
+end-to-end test (`test/e2e.mjs`) checks the four font files by name; update
+its constants when you swap fonts.
+
+**Analytics.** Google Analytics loads only after consent. Cookie names and
+storage durations for your privacy policy:
+[root README](../../README.md#analytics-and-your-privacy-policy-astro).
+
 ## FAQ
 
 ### How do I change the admin password?
@@ -390,7 +411,7 @@ Set `gaId` in `public/data/settings/site-config.json` or the environment variabl
 Absolutely! The template uses Tailwind CSS. Customize colors, fonts, and styles in `tailwind.config.mjs` and component files.
 
 ### Where do the fonts come from?
-They live in the starter: `public/fonts/` holds Bebas Neue and Inter as woff2 (latin and latin-ext), declared in `src/assets/styles/fonts.css`. No request goes to Google Fonts or another CDN, so no visitor IP address is passed on before consent. Licence: SIL Open Font License 1.1 (`public/fonts/OFL.txt`). To change a font, replace the files and the `@font-face` blocks, and keep any new font on your own domain.
+They live in the starter: `public/fonts/` holds Bebas Neue and Inter as woff2 (latin and latin-ext), declared in `src/assets/styles/fonts.css`. No request goes to Google Fonts or another CDN, so no visitor IP address is passed on to third parties. Licence: SIL Open Font License 1.1 (`public/fonts/OFL.txt`). To change a font, see [Privacy](#privacy).
 
 ### Is this SEO-friendly?
 Yes! Built-in SEO features include:

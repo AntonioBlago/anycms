@@ -264,3 +264,9 @@ jobs:
             done
           done
           test "$fehler" = 0
+      # Karte 1408 (K3.3): Schriften liegen in den Startern selbst, keine
+      # Seite, Vorlage oder statische Datei lädt von einer Font-CDN. Die
+      # Testdaten in apps/astro/test/e2e.mjs bauen die Domains verkettet.
+      - name: Keine Font-CDN in den Startern
+        run: |
+          ! git grep -nE 'fonts\.(googleapis|gstatic)\.com' -- apps packages
