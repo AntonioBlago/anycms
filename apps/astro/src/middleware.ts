@@ -7,6 +7,8 @@ import {
   cacheKopfPrivat,
   einwilligungsabhaengig,
   gaFreigabe,
+  istAdminPfad,
+  normalisierterPfad,
   richtlinieMitFreigabe,
   richtlinieMitRahmen,
 } from './lib/csp';
@@ -26,9 +28,13 @@ if (siteUrlLaufzeit && siteUrlLaufzeit !== __BUILT_SITE_URL__) {
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const url = new URL(context.request.url);
+  // Card 1493: one normalized path for the session check and all CSP rules,
+  // the way Astro routes it (decoded, duplicate slashes collapsed).
+  const pfad = normalisierterPfad(url.pathname);
 
-  // Check if this is an admin route (but not the login page)
-  if (url.pathname.startsWith('/admin') && url.pathname !== '/admin/login') {
+  // Admin route by path segment (/admin or /admin/…, any case), except
+  // exactly the login page. /administrator-faq or /admins are public pages.
+  if (istAdminPfad(pfad) && pfad !== '/admin/login') {
     const sessionToken = context.cookies.get('admin-session');
 
     // If not authenticated, redirect to login
@@ -41,7 +47,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // rule (gaFreigabe), decided before next() so CookieConsent.astro reads the
   // same result from locals (data-ga-frei); applied to the header Astro has
   // built (see richtlinieMitFreigabe for why not context.csp).
-  const frei = gaFreigabe(url.pathname, context.cookies.get(CONSENT_KEKS)?.value);
+  const frei = gaFreigabe(pfad, context.cookies.get(CONSENT_KEKS)?.value);
   (context.locals as Record<string, unknown>)[GA_FREI_LOCAL] = frei;
 
   // Continue with the request
@@ -49,12 +55,12 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const kopf = antwort.headers.get('content-security-policy');
   if (!kopf) return antwort;
   // Card 1492 K3: exactly one frame-ancestors ('none' under /admin).
-  const rahmen = richtlinieMitRahmen(kopf, url.pathname);
+  const rahmen = richtlinieMitRahmen(kopf, pfad);
   antwort.headers.set('content-security-policy', frei ? richtlinieMitFreigabe(rahmen) : rahmen);
   // Card 1492 K1: HTML and CSP of this page differ by consent cookie, so no
   // shared cache may store it, with or without the cookie in this request.
   // Only rendered pages carry a CSP; sitemap, RSS, API and files stay as they are.
-  if (einwilligungsabhaengig(url.pathname)) {
+  if (einwilligungsabhaengig(pfad)) {
     const cache = cacheKopfPrivat(antwort.headers.get('cache-control'), antwort.headers.get('vary'));
     antwort.headers.set('cache-control', cache.cacheControl);
     antwort.headers.set('vary', cache.vary);

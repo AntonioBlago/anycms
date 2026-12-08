@@ -284,6 +284,40 @@ export function gaFreigabe(
   return getConsentTexts(seitenSprache(pfad, locale), gaId) !== null;
 }
 
+/**
+ * Card 1493 K1.1/K1.4: the path the admin rule and the CSP rules look at.
+ * Astro routes on the decoded path with duplicate slashes collapsed, so
+ * `/%61dmin/posts` or `//admin/posts` reach the admin pages; the raw
+ * pathname would not look like /admin. Decodes percent escapes (repeatedly,
+ * bounded, so double encoding cannot hide a segment either), turns `\` into
+ * `/`, collapses duplicate slashes and resolves `.` and `..` segments. A
+ * broken escape keeps the text decoded so far. Case stays as it is;
+ * istAdminPfad compares case-insensitively.
+ */
+export function normalisierterPfad(pfad: string): string {
+  let text = pfad;
+  for (let runde = 0; runde < 5 && text.includes('%'); runde++) {
+    let neu: string;
+    try {
+      neu = decodeURIComponent(text);
+    } catch {
+      break;
+    }
+    if (neu === text) break;
+    text = neu;
+  }
+  const segmente: string[] = [];
+  const teile = text.replace(/\\/g, '/').split('/');
+  for (const teil of teile.slice(1)) {
+    if (teil === '.') continue;
+    if (teil === '..') { segmente.pop(); continue; }
+    if (teil === '') continue;
+    segmente.push(teil);
+  }
+  const ende = teile.length > 1 && teile.at(-1) === '' && segmente.length > 0 ? '/' : '';
+  return `/${segmente.join('/')}${ende}`;
+}
+
 /** /admin or below (case-insensitive), not /administrator or /admins. */
 export function istAdminPfad(pfad: string): boolean {
   const klein = pfad.toLowerCase();

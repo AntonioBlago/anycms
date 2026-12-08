@@ -1695,6 +1695,299 @@ async function test_k3_2_frameAncestorsAdmin(SITE, lauf, adminKeks = null) {
   }
 }
 
+// --- Karte 1493: Admin-Erkennung nach Pfadsegment ------------------------------
+
+/** K1.2: Admin-Pfade, die ohne Sitzung auf den Login führen. */
+const K1493_ADMIN_PFADE = ['/admin', '/admin/', '/admin/posts', '/admin/new', '/admin/settings', '/admin/logout',
+  '/admin/edit/gibt-es-nicht', '/admin?x=1', '/admin/posts?x=1'];
+/** K1.4: abweichende Schreibweisen von Admin-Pfaden (roh gesendet, fetch würde ./ auflösen). */
+const K1493_SCHREIBWEISEN = ['/ADMIN', '/Admin/posts', '/admin/POSTS', '/%61dmin/posts', '/admin%2Fposts',
+  '//admin/posts', '/admin//posts', '/admin/./posts'];
+/** K2: öffentliche Pfade, die nur mit "admin" anfangen. */
+const K1493_OEFFENTLICH = ['/administrator-faq', '/admins', '/admin-hilfe'];
+const K1493_ADMIN_MARKUP = /Admin Dashboard|href="\/admin\/(posts|logout|settings|authors)"/;
+
+/**
+ * GET mit unverändertem Pfad und optionalem Cookie, mit Status, Location, CSP
+ * und Text. Bricht eine Antwort mitten im Body ab (vor #1493 bei
+ * /%61dmin/posts: 200, dann Renderfehler), schlägt der Abruf fehl statt die
+ * Suite anzuhalten; die Grenze ist nur ein Schutz gegen Hängen, kein Messwert.
+ */
+function k1493RohAbruf(SITE, pfad, cookie) {
+  const { hostname, port } = new URL(SITE);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname, port, path: pfad, method: 'GET', headers: cookie ? { Cookie: cookie } : {} }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => resolve({
+        status: res.statusCode, ort: res.headers.location ?? null, csp: res.headers['content-security-policy'] ?? null, text,
+      }));
+      res.on('error', reject);
+    });
+    req.setTimeout(30000, () => req.destroy(new Error(`${pfad}: Antwort hängt (Abbruch nach Renderfehler?)`)));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * K1.1/K1.4: normalisierterPfad und istAdminPfad aus csp.ts, eine Regel für
+ * Session-Prüfung und CSP (Quelle im Kindprozess, wie test_k1_4_cacheKopfPrivat).
+ */
+async function test_1493_k1_1_eineRegel() {
+  const faelle = [
+    ['/admin', true], ['/admin/', true], ['/admin/posts', true], ['/ADMIN', true], ['/Admin/posts', true],
+    ['/%61dmin/posts', true], ['/%2561dmin/posts', true], ['/admin%2Fposts', true], ['//admin/posts', true],
+    ['/admin//posts', true], ['/admin/./posts', true], ['/x/../admin/posts', true], ['/%5Cadmin/posts', true],
+    ['/administrator-faq', false], ['/admins', false], ['/admin-hilfe', false], ['/admins/', false],
+    ['/', false], ['/blog/admin', false], ['/admin/%E0%A4%A', true], ['/%E0%A4%A', false],
+  ];
+  const ergebnis = JSON.parse(tsAufruf(`import { istAdminPfad, normalisierterPfad } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify(${JSON.stringify(faelle.map(([p]) => p))}.map((p) => [normalisierterPfad(p), istAdminPfad(normalisierterPfad(p))])));`));
+  for (const [i, [pfad, admin]] of faelle.entries()) {
+    assert.equal(ergebnis[i][1], admin, `1493 k1.1: ${pfad} (normalisiert ${ergebnis[i][0]}) ist ${admin ? 'kein' : 'ein'} Admin-Pfad`);
+  }
+  // Die Login-Ausnahme vergleicht genau: nur so normalisierte Varianten treffen sie.
+  const login = JSON.parse(tsAufruf(`import { normalisierterPfad } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify(['/admin/login', '//admin/login', '/admin/login/', '/ADMIN/LOGIN'].map(normalisierterPfad)));`));
+  assert.deepEqual(login, ['/admin/login', '/admin/login', '/admin/login/', '/ADMIN/LOGIN'], '1493 k1.1: normalisierterPfad für Login-Varianten');
+  const quelle = await readFile(path.resolve('src/middleware.ts'), 'utf8');
+  assert.doesNotMatch(quelle, /startsWith\('\/admin/, '1493 k1.1: middleware.ts prüft Admin-Pfade weiter per Präfix');
+  assert.match(quelle, /istAdminPfad\(/, '1493 k1.1: middleware.ts nutzt istAdminPfad nicht');
+}
+
+/** K1.2: ohne Sitzung (ohne Cookie und mit granted) 302 auf /admin/login. */
+async function test_1493_k1_2_adminOhneSitzung(SITE, lauf) {
+  for (const pfad of K1493_ADMIN_PFADE) {
+    for (const keks of [null, 'granted']) {
+      const fall = `1493 k1.2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      let antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      if (pfad === '/admin/') {
+        // trailingSlash 'never': Astros Router antwortet vor der Middleware mit
+        // 301 auf /admin (astro.config.mjs liegt außerhalb der Dateigrenze);
+        // der nächste Sprung muss dann der Login sein (Vertrag v002, K1.2).
+        assert.equal(antwort.status, 301, `${fall} ergab ${antwort.status}`);
+        assert.equal(antwort.ort, '/admin', `${fall} leitet auf ${antwort.ort}`);
+        antwort = await k1493RohAbruf(SITE, antwort.ort, k1492Keks(null, keks));
+      }
+      assert.equal(antwort.status, 302, `${fall} ergab ${antwort.status}`);
+      assert.equal(antwort.ort, '/admin/login', `${fall} leitet auf ${antwort.ort}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Markup in der Weiterleitung`);
+    }
+  }
+}
+
+/** K1.3: mit Sitzung 200, Login-Seite mit Formular, erfundene Sitzung wie keine. */
+async function test_1493_k1_3_adminMitSitzung(SITE, lauf, adminKeks) {
+  for (const pfad of ['/admin', '/admin/posts', '/admin/new', '/admin/settings']) {
+    const antwort = await k1493RohAbruf(SITE, pfad, adminKeks);
+    assert.equal(antwort.status, 200, `1493 k1.3: ${lauf} ${pfad} mit Sitzung ergab ${antwort.status} (${antwort.ort})`);
+    assert.match(antwort.text, K1493_ADMIN_MARKUP, `1493 k1.3: ${lauf} ${pfad} mit Sitzung ohne Admin-Oberfläche`);
+  }
+  const login = await k1493RohAbruf(SITE, '/admin/login', null);
+  assert.equal(login.status, 200, `1493 k1.3: ${lauf} /admin/login ohne Sitzung ergab ${login.status}`);
+  assert.match(login.text, /<form\b[^>]*method="POST"/i, `1493 k1.3: ${lauf} /admin/login ohne Formular`);
+  assert.match(login.text, /<input\b[^>]*type="password"/, `1493 k1.3: ${lauf} /admin/login ohne Passwortfeld`);
+  assert.match(login.text, /<button\b[^>]*type="submit"/, `1493 k1.3: ${lauf} /admin/login ohne Absende-Knopf`);
+  const erfunden = await k1493RohAbruf(SITE, '/admin/posts', 'admin-session=ungueltig');
+  assert.equal(erfunden.status, 302, `1493 k1.3: ${lauf} /admin/posts mit erfundener Sitzung ergab ${erfunden.status}`);
+  assert.equal(erfunden.ort, '/admin/login', `1493 k1.3: ${lauf} /admin/posts mit erfundener Sitzung leitet auf ${erfunden.ort}`);
+}
+
+/**
+ * K1.4: Schreibweisen öffnen keine Admin-Seite ohne Sitzung (302 auf den Login
+ * oder 404, nie 200 oder 5xx, nie Admin-Markup); kaputte Kodierung kein 5xx.
+ */
+async function test_1493_k1_4_adminSchreibweisen(SITE, lauf) {
+  for (const pfad of K1493_SCHREIBWEISEN) {
+    for (const keks of [null, 'granted']) {
+      const fall = `1493 k1.4: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      assert.ok(antwort.status === 404 || (antwort.status === 302 && antwort.ort === '/admin/login'),
+        `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Markup ohne Sitzung`);
+      // Ein 404 unter einem Admin-Segment rendert Astro auf dem Admin-Pfad: dann 'none'.
+      if (antwort.csp) assert.deepEqual(pruefeFrameAncestors(antwort.csp, { admin: true }), [], `${fall}: ${antwort.csp}`);
+    }
+  }
+  const kaputt = await k1493RohAbruf(SITE, '/admin/%E0%A4%A', null);
+  assert.ok(kaputt.status < 500, `1493 k1.4: ${lauf} /admin/%E0%A4%A ergab ${kaputt.status}`);
+  assert.doesNotMatch(kaputt.text, K1493_ADMIN_MARKUP, `1493 k1.4: ${lauf} /admin/%E0%A4%A mit Admin-Markup`);
+}
+
+/** K1.5: Varianten der Login-Seite leiten genau einmal auf /admin/login, ohne Schleife. */
+async function test_1493_k1_5_loginOhneSchleife(SITE, lauf) {
+  const login = await k1493RohAbruf(SITE, '/admin/login', null);
+  assert.equal(login.status, 200, `1493 k1.5: ${lauf} /admin/login ohne Sitzung ergab ${login.status} ${login.ort ?? ''}`);
+  for (const start of ['/admin/login/', '/ADMIN/LOGIN']) {
+    const kette = [];
+    let pfad = start;
+    for (let abruf = 0; abruf < 4; abruf++) {
+      assert.ok(!kette.some((k) => k.pfad === pfad), `1493 k1.5: ${lauf} Schleife ab ${start}: ${JSON.stringify(kette)}`);
+      const antwort = await k1493RohAbruf(SITE, pfad, null);
+      kette.push({ pfad, status: antwort.status, ort: antwort.ort });
+      if (antwort.status < 300 || antwort.status >= 400) break;
+      pfad = antwort.ort;
+    }
+    assert.ok(kette.length - 1 <= 3, `1493 k1.5: ${lauf} mehr als drei Sprünge ab ${start}: ${JSON.stringify(kette)}`);
+    assert.equal(kette.length, 2, `1493 k1.5: ${lauf} ${start} leitet nicht genau einmal um: ${JSON.stringify(kette)}`);
+    assert.equal(kette[0].ort, '/admin/login', `1493 k1.5: ${lauf} ${start} leitet auf ${kette[0].ort}`);
+    assert.equal(kette[1].status, 200, `1493 k1.5: ${lauf} Ziel von ${start} ergab ${kette[1].status}`);
+  }
+}
+
+/** K1.6: Admin-Seiten ohne Einwilligungsabfrage und ohne Google, auch mit granted. */
+async function test_1493_k1_6_adminOhneEinwilligung(SITE, lauf, adminKeks = null) {
+  const faelle = [['/admin/login', null]];
+  if (adminKeks) faelle.push(['/admin/posts', adminKeks], ['/admin/new', adminKeks]);
+  for (const [pfad, sitzung] of faelle) {
+    const fall = `1493 k1.6: ${lauf} ${pfad}${sitzung ? ' mit Sitzung' : ''}, Cookie granted`;
+    const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(sitzung, 'granted'));
+    assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+    assert.ok(antwort.csp, `${fall} ohne CSP`);
+    assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `${fall}: Google im CSP-Header: ${antwort.csp}`);
+    assert.doesNotMatch(antwort.text, /<script\b[^>]*\bdata-ga-frei=/, `${fall}: Google-Freigabe auf einer Admin-Seite`);
+    if (pfad === '/admin/login') {
+      // login.astro nutzt BaseLayout, CookieConsent rendert dort mit Mess-ID
+      // die Abfrage wie vor dieser Karte (außerhalb der Dateigrenze, Vertrag
+      // v002 K1.6); Pflicht ist hier: keine Freigabe, kein Google im Header.
+      continue;
+    }
+    assert.doesNotMatch(antwort.text, /data-consent data-ga-id/, `${fall}: Einwilligungsabfrage auf einer Admin-Seite`);
+  }
+}
+
+/** Cookie-Stände für K2: ohne, granted, denied; in `ohneDaten` dazu mit Admin-Sitzung. */
+function k1493Faelle(adminKeks) {
+  const faelle = K1492_KEKSE.map((keks) => ({ keks, sitzung: null }));
+  if (adminKeks) for (const keks of K1492_KEKSE) faelle.push({ keks, sitzung: adminKeks });
+  return faelle;
+}
+
+/**
+ * K2.1: /administrator-faq, /admins und /admin-hilfe werden nicht umgeleitet.
+ * Status 404: die Vorlage hat unter diesen Pfaden keine Seite, also rendert
+ * [...slug].astro die 404-Seite mit BaseLayout.
+ */
+async function test_1493_k2_1_oeffentlichAdminAehnlich(SITE, lauf, adminKeks = null) {
+  for (const pfad of K1493_OEFFENTLICH) {
+    for (const { keks, sitzung } of k1493Faelle(adminKeks)) {
+      const fall = `1493 k2.1: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}${sitzung ? ', mit Sitzung' : ''}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(sitzung, keks));
+      assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+      assert.equal(antwort.ort, null, `${fall} mit Location ${antwort.ort}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Seite statt öffentlicher Seite`);
+    }
+  }
+  for (const pfad of ['/administrator-faq?next=/admin', '/admin-hilfe/', '/admins/']) {
+    const fall = `1493 k2.1: ${lauf} ${pfad}`;
+    const antwort = await k1493RohAbruf(SITE, pfad, null);
+    assert.notEqual(antwort.ort, '/admin/login', `${fall} leitet auf den Login`);
+    if (antwort.status >= 300 && antwort.status < 400) {
+      // trailingSlash 'never': erlaubt ist nur derselbe Pfad ohne Schrägstrich.
+      assert.equal(antwort.ort, pfad.replace(/\/$/, ''), `${fall} leitet auf ${antwort.ort}`);
+    } else {
+      assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status}`);
+    }
+  }
+}
+
+/** K2.2: genau eine CSP mit genau frame-ancestors 'self' (öffentlich, nicht Admin). */
+async function test_1493_k2_2_oeffentlicheCsp(SITE, lauf, adminKeks = null) {
+  for (const pfad of K1493_OEFFENTLICH) {
+    for (const { keks, sitzung } of k1493Faelle(adminKeks)) {
+      const fall = `1493 k2.2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}${sitzung ? ', mit Sitzung' : ''}`;
+      const kopf = cspKopf(await k1492Abruf(SITE, pfad, k1492Keks(sitzung, keks)), fall);
+      assert.deepEqual(pruefeFrameAncestors(kopf), [], `${fall}: ${kopf}`);
+    }
+  }
+}
+
+/**
+ * K2.3: Einwilligungslogik wie auf /404. Mit Mess-ID (`mitMessId`) gibt granted
+ * Google frei, ohne Cookie und denied nicht, die Abfrage steht im Text; ohne
+ * Mess-ID nie Google und keine Abfrage.
+ */
+async function test_1493_k2_3_oeffentlicheEinwilligung(SITE, lauf, mitMessId) {
+  for (const pfad of ['/404', ...K1493_OEFFENTLICH]) {
+    for (const keks of K1492_KEKSE) {
+      const fall = `1493 k2.3: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      assert.ok(antwort.csp, `${fall} ohne CSP`);
+      const freigabe = mitMessId && keks === 'granted';
+      assert.deepEqual(pruefeRichtlinie(antwort.csp, { freigabe }), [], `${fall}: ${antwort.csp}`);
+      if (mitMessId) {
+        assert.ok(antwort.text.includes('data-consent data-ga-id="G-E2ETEST"'), `${fall}: Einwilligungsabfrage fehlt`);
+      } else {
+        assert.doesNotMatch(antwort.text, /data-ga-id|googletagmanager/, `${fall}: Abfrage oder Google-Skript ohne Mess-ID`);
+      }
+    }
+  }
+}
+
+/** K2.4: Cache-Header wie /404 (#1492 K1.2 mit Mess-ID, K1.3 ohne). */
+async function test_1493_k2_4_oeffentlicherCache(SITE, lauf, mitMessId) {
+  for (const pfad of K1493_OEFFENTLICH) {
+    const antworten = [];
+    for (const keks of K1492_KEKSE) {
+      const fall = `1493 k2.4: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      assert.deepEqual(mitMessId ? cacheAbhaengigBefunde(antwort) : cacheUnabhaengigBefunde(antwort), [], fall);
+      antworten.push(antwort);
+    }
+    if (!mitMessId) assert.deepEqual(cacheKoepfe(antworten[1]), cacheKoepfe(antworten[0]), `1493 k2.4: ${lauf} ${pfad}: Cache-Header hängen vom Cookie ab`);
+  }
+}
+
+/** K2.5: der Besucher sieht die öffentliche 404-Seite, nicht den Admin-Login. */
+async function test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, lauf, mitMessId, adminKeks = null) {
+  for (const pfad of K1493_OEFFENTLICH) {
+    for (const { keks, sitzung } of k1493Faelle(adminKeks)) {
+      const fall = `1493 k2.5: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}${sitzung ? ', mit Sitzung' : ''}`;
+      const { text } = await k1493RohAbruf(SITE, pfad, k1492Keks(sitzung, keks));
+      assert.match(text, /<h1\b[^>]*>\s*404\s*<\/h1>/, `${fall}: <h1> mit 404 fehlt`);
+      for (const ziel of ['/', '/blog', '/about']) assert.ok(text.includes(`href="${ziel}"`), `${fall}: Link href="${ziel}" fehlt`);
+      if (mitMessId) assert.match(text, /<button\b[^>]*\bdata-consent-open\b/, `${fall}: Knopf data-consent-open fehlt`);
+      assert.match(text, /<meta name="robots" content="[^"]*noindex/, `${fall}: robots ohne noindex`);
+      assert.doesNotMatch(text, /type="password"/, `${fall}: Passwortfeld`);
+      assert.doesNotMatch(text, /<form\b[^>]*(method="POST"|action="\/admin\/login")/i, `${fall}: Login-Formular`);
+      assert.doesNotMatch(text, K1493_ADMIN_MARKUP, `${fall}: Admin-Dashboard oder Admin-Navigation`);
+    }
+  }
+}
+
+/** K2.6: der Banner auf /administrator-faq ist bedienbar wie auf /404 (Fake-DOM). */
+async function test_1493_k2_6_einwilligungBedienbar(SITE) {
+  for (const pfad of ['/404', '/administrator-faq']) {
+    const fall = `1493 k2.6: ${pfad}`;
+    const { text: html } = await k1493RohAbruf(SITE, pfad, null);
+    // Erster Besuch: Banner sichtbar; Ablehnen speichert denied, schließt, lädt nichts.
+    let speicher = new Map();
+    let dose = new Map();
+    let s = seiteImBrowser(html, speicher, dose, { pfad });
+    assert.equal(s.banner.hidden, false, `${fall}: ohne gespeicherte Wahl kein Banner`);
+    s.klick('data-consent-choice', 'denied');
+    assert.equal(s.banner.hidden, true, `${fall}: denied schließt den Banner nicht`);
+    assert.equal(speicher.get('anycms-consent'), 'denied', `${fall}: denied nicht gespeichert`);
+    assert.equal(s.eingefuegt.length, 0, `${fall}: denied lädt gtag.js`);
+    // Gespeicherte Wahl: Banner bleibt zu, data-consent-open öffnet ihn wieder.
+    s = seiteImBrowser(html, speicher, dose, { pfad });
+    assert.equal(s.banner.hidden, true, `${fall}: Banner trotz gespeicherter Wahl`);
+    s.klick('data-consent-open');
+    assert.equal(s.banner.hidden, false, `${fall}: data-consent-open öffnet den Banner nicht`);
+    // Zustimmen speichert granted und schließt.
+    speicher = new Map();
+    dose = new Map();
+    s = seiteImBrowser(html, speicher, dose, { pfad });
+    s.klick('data-consent-choice', 'granted');
+    assert.equal(s.banner.hidden, true, `${fall}: granted schließt den Banner nicht`);
+    assert.equal(speicher.get('anycms-consent'), 'granted', `${fall}: granted nicht gespeichert`);
+    s = seiteImBrowser(html, speicher, dose, { pfad });
+    assert.equal(s.banner.hidden, true, `${fall}: Banner trotz gespeicherter Zustimmung`);
+  }
+}
+
 // --- Karte 1430, Meilenstein 3: Admin ohne Inline-Handler --------------------
 
 /** K3.4: Titel und Autorname, die aus einem Attribut oder JSON-Block ausbrechen wollen. */
@@ -2298,6 +2591,19 @@ async function urlsUndEinwilligung(PORT) {
     await test_k2_2_ohneImgSrc(SITE);
     await test_k3_1_frameAncestors(SITE, 'urlsUndEinwilligung');
     await test_k3_2_frameAncestorsAdmin(SITE, 'urlsUndEinwilligung');
+
+    // --- Karte 1493: Admin-Erkennung nach Pfadsegment (ohne Admin-Sitzung) -----
+    await test_1493_k1_1_eineRegel();
+    await test_1493_k1_2_adminOhneSitzung(SITE, 'urlsUndEinwilligung');
+    await test_1493_k1_4_adminSchreibweisen(SITE, 'urlsUndEinwilligung');
+    await test_1493_k1_5_loginOhneSchleife(SITE, 'urlsUndEinwilligung');
+    await test_1493_k1_6_adminOhneEinwilligung(SITE, 'urlsUndEinwilligung');
+    await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'urlsUndEinwilligung');
+    await test_1493_k2_2_oeffentlicheCsp(SITE, 'urlsUndEinwilligung');
+    await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'urlsUndEinwilligung', true);
+    await test_1493_k2_4_oeffentlicherCache(SITE, 'urlsUndEinwilligung', true);
+    await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'urlsUndEinwilligung', true);
+    await test_1493_k2_6_einwilligungBedienbar(SITE);
 
     // --- Karte 1408: Schriften vom eigenen Server (Startseite, Beitrag, Kategorie) ---
     const startHtml = (await holen('/')).text;
@@ -2991,6 +3297,17 @@ async function ohneDaten(PORT) {
     await test_k1_6_cacheUnbekannterPfad(SITE, 'ohneDaten', false);
     await test_k3_1_frameAncestors(SITE, 'ohneDaten');
     await test_k3_2_frameAncestorsAdmin(SITE, 'ohneDaten', keks);
+    // Karte 1493: Admin-Erkennung nach Pfadsegment, ohne Mess-ID, mit Admin-Sitzung.
+    await test_1493_k1_2_adminOhneSitzung(SITE, 'ohneDaten');
+    await test_1493_k1_3_adminMitSitzung(SITE, 'ohneDaten', keks);
+    await test_1493_k1_4_adminSchreibweisen(SITE, 'ohneDaten');
+    await test_1493_k1_5_loginOhneSchleife(SITE, 'ohneDaten');
+    await test_1493_k1_6_adminOhneEinwilligung(SITE, 'ohneDaten', keks);
+    await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'ohneDaten', keks);
+    await test_1493_k2_2_oeffentlicheCsp(SITE, 'ohneDaten', keks);
+    await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'ohneDaten', false);
+    await test_1493_k2_4_oeffentlicherCache(SITE, 'ohneDaten', false);
+    await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'ohneDaten', false, keks);
     const speichern = await fetch(`${SITE}/api/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: keks },
