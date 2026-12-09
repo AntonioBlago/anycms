@@ -277,3 +277,134 @@ export function fehlendeEinwilligungssprachen(gaId: string | undefined, sprachen
   if (!gaId) return [];
   return [...new Set([...sprachen].filter((sprache) => getConsentTexts(sprache, gaId) === null))].sort();
 }
+
+/**
+ * Card 1496: texts of the public 404 page (components/common/NotFoundPage.astro).
+ * German and English are built in; the English texts are the former markup of
+ * pages/404.astro word for word. Box 6 holds the placeholders `{blog}` and
+ * `{home}`; the page turns them into links to /blog and / with the labels
+ * `tipBlog` and `tipHome`, so a text never carries HTML or a link target.
+ *
+ * Own wording goes into public/data/i18n/translations.json as
+ * `"<lang>": { "notFound": { … } }` and only counts when complete: every text
+ * field a non-empty string, `reasons` exactly 6 entries with non-empty `title`
+ * and `text`, `{blog}` and `{home}` in the text of entry 6. A partial entry is
+ * ignored as a whole.
+ *
+ * Order: own texts for the full code, own texts for the base language,
+ * built-in texts for the base language, own English texts, built-in English.
+ * Unlike the consent texts this falls back to English instead of null: a 404
+ * page in the wrong language has no legal consequence, an empty one is worse.
+ * `lang` names the language of the returned texts (base code), so the page can
+ * mark an English fallback with lang="en".
+ */
+export interface NotFoundReason {
+  title: string;
+  text: string;
+}
+
+export interface NotFoundTexts {
+  title: string;
+  description: string;
+  heading: string;
+  text: string;
+  home: string;
+  blog: string;
+  about: string;
+  why: string;
+  reasons: NotFoundReason[];
+  tipBlog: string;
+  tipHome: string;
+}
+
+const NOT_FOUND_SCHLUESSEL: Array<Exclude<keyof NotFoundTexts, 'reasons'>> = [
+  'title', 'description', 'heading', 'text', 'home', 'blog', 'about', 'why', 'tipBlog', 'tipHome',
+];
+
+const NOT_FOUND_TEXTS: Record<string, NotFoundTexts> = {
+  en: {
+    title: '404 - Page Not Found',
+    description: "The page you're looking for doesn't exist. Explore the blog instead.",
+    heading: 'Page Not Found',
+    text: "Sorry, the page you're looking for doesn't exist or has been moved.",
+    home: 'Go Home',
+    blog: 'Browse Blog',
+    about: 'About',
+    why: 'Why Am I Seeing This Page?',
+    reasons: [
+      { title: 'Broken Link', text: 'You might have clicked on a broken or outdated link. Some URLs may have changed.' },
+      { title: 'Typing Error', text: "Check the URL in your browser's address bar for any typos." },
+      { title: 'Content Moved', text: 'The page might have moved to a new location or been removed.' },
+      { title: 'Search Instead', text: "Try searching for what you're looking for using the blog navigation." },
+      { title: 'Bookmark Issue', text: 'If you used an old bookmark, the page structure might have changed.' },
+      { title: 'Pro Tip', text: 'Explore our {blog} or return to the {home}.' },
+    ],
+    tipBlog: 'latest blog posts',
+    tipHome: 'homepage',
+  },
+  de: {
+    title: '404 - Seite nicht gefunden',
+    description: 'Die gesuchte Seite gibt es nicht. Stöbern Sie stattdessen im Blog.',
+    heading: 'Seite nicht gefunden',
+    text: 'Die gesuchte Seite gibt es leider nicht oder sie wurde verschoben.',
+    home: 'Zur Startseite',
+    blog: 'Zum Blog',
+    about: 'Über uns',
+    why: 'Warum sehe ich diese Seite?',
+    reasons: [
+      { title: 'Defekter Link', text: 'Sie haben vielleicht einen defekten oder veralteten Link angeklickt. Manche Adressen haben sich geändert.' },
+      { title: 'Tippfehler', text: 'Prüfen Sie die Adresse in der Adresszeile Ihres Browsers auf Tippfehler.' },
+      { title: 'Inhalt verschoben', text: 'Die Seite wurde vielleicht verschoben oder entfernt.' },
+      { title: 'Stattdessen suchen', text: 'Suchen Sie über die Blog-Navigation nach dem gewünschten Inhalt.' },
+      { title: 'Altes Lesezeichen', text: 'Wenn Sie ein altes Lesezeichen genutzt haben, hat sich der Aufbau der Website vielleicht geändert.' },
+      { title: 'Tipp', text: 'Lesen Sie unsere {blog} oder kehren Sie zur {home} zurück.' },
+    ],
+    tipBlog: 'neuesten Blogbeiträge',
+    tipHome: 'Startseite',
+  },
+};
+
+const nichtLeer = (wert: unknown): wert is string => typeof wert === 'string' && wert.trim() !== '';
+
+/** A complete own 404 text from translations.json, or null (never throws). */
+function eigeneNotFoundTexte(sprache: string): NotFoundTexts | null {
+  if (!sprache) return null;
+  const alle = translations && typeof translations === 'object' && !Array.isArray(translations) ? translations : {};
+  if (!Object.prototype.hasOwnProperty.call(alle, sprache)) return null;
+  const eintrag = (alle as unknown as Record<string, unknown>)[sprache];
+  if (!eintrag || typeof eintrag !== 'object' || Array.isArray(eintrag)) return null;
+  const notFound = (eintrag as { notFound?: unknown }).notFound;
+  if (!notFound || typeof notFound !== 'object' || Array.isArray(notFound)) return null;
+  const werte = notFound as Record<string, unknown>;
+  if (!NOT_FOUND_SCHLUESSEL.every((k) => nichtLeer(werte[k]))) return null;
+  const gruende = werte.reasons;
+  if (!Array.isArray(gruende) || gruende.length !== 6) return null;
+  const reasons: NotFoundReason[] = [];
+  for (const grund of gruende) {
+    if (!grund || typeof grund !== 'object') return null;
+    const { title, text } = grund as Record<string, unknown>;
+    if (!nichtLeer(title) || !nichtLeer(text)) return null;
+    reasons.push({ title, text });
+  }
+  if (!reasons[5].text.includes('{blog}') || !reasons[5].text.includes('{home}')) return null;
+  const texte = Object.fromEntries(NOT_FOUND_SCHLUESSEL.map((k) => [k, werte[k] as string]));
+  return { ...texte, reasons } as unknown as NotFoundTexts;
+}
+
+export function getNotFoundTexts(language: string | undefined): { lang: string; texts: NotFoundTexts } {
+  const sprache = typeof language === 'string' ? language.trim() : '';
+  const basis = sprache ? basisSprache(sprache) : '';
+  const kandidaten: Array<[string, () => NotFoundTexts | null]> = [
+    [basis, () => eigeneNotFoundTexte(sprache)],
+    [basis, () => (basis !== sprache ? eigeneNotFoundTexte(basis) : null)],
+    [basis, () => (basis && Object.prototype.hasOwnProperty.call(NOT_FOUND_TEXTS, basis) ? NOT_FOUND_TEXTS[basis] : null)],
+    ['en', () => eigeneNotFoundTexte('en')],
+  ];
+  for (const [lang, holen] of kandidaten) {
+    let texte: NotFoundTexts | null = null;
+    try { texte = holen(); } catch { texte = null; }
+    if (texte && lang) return { lang, texts: { ...texte, reasons: texte.reasons.map((r) => ({ ...r })) } };
+  }
+  const en = NOT_FOUND_TEXTS.en;
+  return { lang: 'en', texts: { ...en, reasons: en.reasons.map((r) => ({ ...r })) } };
+}

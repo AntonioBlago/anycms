@@ -3179,6 +3179,7 @@ async function urlsUndEinwilligung(PORT) {
     await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'urlsUndEinwilligung', true);
     await test_1493_k2_4_oeffentlicherCache(SITE, 'urlsUndEinwilligung', true);
     await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'urlsUndEinwilligung', true);
+    await test_1496_k2_4_englisch(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_6_einwilligungBedienbar(SITE);
 
     // --- Karte 1495: /page/2 bei nur einer Seite, script-src nur www, no-store unter /admin und /api ---
@@ -3899,6 +3900,10 @@ async function ohneDaten(PORT) {
     await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'ohneDaten', false);
     await test_1493_k2_4_oeffentlicherCache(SITE, 'ohneDaten', false);
     await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'ohneDaten', false, keks);
+    // Karte 1496: englische 404-Seite unverändert, Aufbau, kein lang im Block.
+    await test_1496_k2_4_englisch(SITE, 'ohneDaten');
+    await test_1496_k2_5_struktur(SITE, 'ohneDaten');
+    await test_1496_k2_6_langVerteilung(SITE, 'ohneDaten', null);
     const speichern = await fetch(`${SITE}/api/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: keks },
@@ -4021,6 +4026,462 @@ async function hinterProxy(PORT) {
   }
 }
 
+// --- Karte 1496: übersetzbare 404-Seite (DE/EN) ---------------------------
+
+/** 1496: die eingebauten Texte, wie sie im Vertrag (K1.1) stehen. */
+function k1496Eingebaut() {
+  return {
+    en: {
+      title: '404 - Page Not Found',
+      description: "The page you're looking for doesn't exist. Explore the blog instead.",
+      heading: 'Page Not Found',
+      text: "Sorry, the page you're looking for doesn't exist or has been moved.",
+      home: 'Go Home', blog: 'Browse Blog', about: 'About', why: 'Why Am I Seeing This Page?',
+      reasons: [
+        { title: 'Broken Link', text: 'You might have clicked on a broken or outdated link. Some URLs may have changed.' },
+        { title: 'Typing Error', text: "Check the URL in your browser's address bar for any typos." },
+        { title: 'Content Moved', text: 'The page might have moved to a new location or been removed.' },
+        { title: 'Search Instead', text: "Try searching for what you're looking for using the blog navigation." },
+        { title: 'Bookmark Issue', text: 'If you used an old bookmark, the page structure might have changed.' },
+        { title: 'Pro Tip', text: 'Explore our {blog} or return to the {home}.' },
+      ],
+      tipBlog: 'latest blog posts', tipHome: 'homepage',
+    },
+    de: {
+      title: '404 - Seite nicht gefunden',
+      description: 'Die gesuchte Seite gibt es nicht. Stöbern Sie stattdessen im Blog.',
+      heading: 'Seite nicht gefunden',
+      text: 'Die gesuchte Seite gibt es leider nicht oder sie wurde verschoben.',
+      home: 'Zur Startseite', blog: 'Zum Blog', about: 'Über uns', why: 'Warum sehe ich diese Seite?',
+      reasons: [
+        { title: 'Defekter Link', text: 'Sie haben vielleicht einen defekten oder veralteten Link angeklickt. Manche Adressen haben sich geändert.' },
+        { title: 'Tippfehler', text: 'Prüfen Sie die Adresse in der Adresszeile Ihres Browsers auf Tippfehler.' },
+        { title: 'Inhalt verschoben', text: 'Die Seite wurde vielleicht verschoben oder entfernt.' },
+        { title: 'Stattdessen suchen', text: 'Suchen Sie über die Blog-Navigation nach dem gewünschten Inhalt.' },
+        { title: 'Altes Lesezeichen', text: 'Wenn Sie ein altes Lesezeichen genutzt haben, hat sich der Aufbau der Website vielleicht geändert.' },
+        { title: 'Tipp', text: 'Lesen Sie unsere {blog} oder kehren Sie zur {home} zurück.' },
+      ],
+      tipBlog: 'neuesten Blogbeiträge', tipHome: 'Startseite',
+    },
+  };
+}
+
+/** 1496: vollständige eigene Texte mit Kennung im Wortlaut. */
+function k1496Eigene(kennung) {
+  return {
+    title: `${kennung} Titel`, description: `${kennung} Beschreibung`, heading: `${kennung} Überschrift`,
+    text: `${kennung} Text`, home: `${kennung} Start`, blog: `${kennung} Blog`, about: `${kennung} Über`,
+    why: `${kennung} Warum`,
+    reasons: [1, 2, 3, 4, 5].map((n) => ({ title: `${kennung} Grund ${n}`, text: `${kennung} Erklärung ${n}` }))
+      .concat([{ title: `${kennung} Tipp`, text: `${kennung} {blog} und {home}` }]),
+    tipBlog: `${kennung} Beiträge`, tipHome: `${kennung} Startseite`,
+  };
+}
+
+/** 1496: ruft getNotFoundTexts für jede Sprache im Kindprozess mit cwd auf. */
+function k1496Texte(sprachen, cwd) {
+  const i18n = JSON.stringify(path.resolve('src/config/i18n.ts'));
+  const liste = `[${sprachen.map((s) => (s === undefined ? 'undefined' : JSON.stringify(s))).join(', ')}]`;
+  return JSON.parse(tsAufruf(`import { getNotFoundTexts } from ${i18n};
+    const aus = [];
+    for (const s of ${liste}) {
+      try { const r = getNotFoundTexts(s); aus.push(r === null ? { null: true } : r); }
+      catch (e) { aus.push({ fehler: String(e) }); }
+    }
+    console.log(JSON.stringify(aus));`, { cwd }));
+}
+
+/** K1.1: eingebaute deutsche und englische Texte, regionale Codes. */
+async function test_1496_k1_1_eingebauteTexte() {
+  const { de, en } = k1496Eingebaut();
+  const ordner = await mitUebersetzungen(undefined);
+  try {
+    const sprachen = ['de', 'DE', 'de-AT', 'de_DE', 'en', 'en_US'];
+    const ergebnisse = k1496Texte(sprachen, ordner);
+    sprachen.forEach((sprache, i) => {
+      const erwartet = sprache.toLowerCase().startsWith('de') ? { lang: 'de', texts: de } : { lang: 'en', texts: en };
+      assert.deepEqual(ergebnisse[i], erwartet, `1496 k1.1: getNotFoundTexts(${JSON.stringify(sprache)}) liefert nicht die eingebauten Texte (${erwartet.lang})`);
+    });
+    const felder = (t) => [t.title, t.description, t.heading, t.text, t.home, t.blog, t.about, t.why, t.tipBlog, t.tipHome,
+      ...t.reasons.flatMap((r) => [r.title, r.text])];
+    const deutsch = felder(ergebnisse[0].texts);
+    const englisch = felder(ergebnisse[4].texts);
+    assert.equal(ergebnisse[0].texts.reasons.length, 6, '1496 k1.1: de hat nicht genau 6 Kästen');
+    deutsch.forEach((wert, i) => {
+      assert.ok(typeof wert === 'string' && wert.trim() !== '', `1496 k1.1: deutsches Feld ${i} ist leer`);
+      assert.notEqual(wert, englisch[i], `1496 k1.1: deutsches Feld ${i} gleicht dem englischen (${wert})`);
+      assert.doesNotMatch(wert, /\b(du|dein\w*|dir|dich)\b/i, `1496 k1.1: deutsches Feld ${i} duzt: ${wert}`);
+    });
+    assert.equal(ergebnisse[4].texts.heading, 'Page Not Found', '1496 k1.1: englischer heading weicht von Page Not Found ab');
+  } finally {
+    await rm(ordner, { recursive: true, force: true });
+  }
+}
+
+/** K1.2: Rückfall auf Englisch, nie null, wirft nicht. */
+async function test_1496_k1_2_rueckfall() {
+  const { en } = k1496Eingebaut();
+  const ordner = await mitUebersetzungen(undefined);
+  try {
+    const sprachen = ['es', 'fr', 'he', '', '   ', undefined];
+    const ergebnisse = k1496Texte(sprachen, ordner);
+    sprachen.forEach((sprache, i) => {
+      assert.deepEqual(ergebnisse[i], { lang: 'en', texts: en }, `1496 k1.2: getNotFoundTexts(${JSON.stringify(sprache) ?? 'undefined'}) ohne eigene Texte: ${JSON.stringify(ergebnisse[i]).slice(0, 120)}`);
+    });
+  } finally {
+    await rm(ordner, { recursive: true, force: true });
+  }
+}
+
+/** K1.3: eigene Texte aus translations.json nur vollständig, Suchreihenfolge. */
+async function test_1496_k1_3_ueberschreibung() {
+  const { de, en } = k1496Eingebaut();
+  const es = k1496Eigene('ES');
+  const deEigen = k1496Eigene('DE');
+  const enEigen = k1496Eigene('EN');
+  const ohne = (feld) => { const t = structuredClone(es); delete t[feld]; return t; };
+  const mit = (aendern) => { const t = structuredClone(es); aendern(t); return t; };
+  const faelle = [
+    { fall: '(a) vollständiges es', inhalt: JSON.stringify({ es: { notFound: es } }), erwartet: { es: { lang: 'es', texts: es } } },
+    { fall: '(b) vollständiges de für de-AT', inhalt: JSON.stringify({ de: { notFound: deEigen } }),
+      erwartet: { 'de-AT': { lang: 'de', texts: deEigen }, de: { lang: 'de', texts: deEigen } } },
+    { fall: '(c) de nur mit heading', inhalt: JSON.stringify({ de: { notFound: { heading: 'Hoppla' } } }),
+      erwartet: { de: { lang: 'de', texts: de }, 'de-AT': { lang: 'de', texts: de } } },
+    ...[
+      ['ohne heading', ohne('heading')], ['ohne tipHome', ohne('tipHome')], ['ohne reasons', ohne('reasons')],
+      ['leerer title', mit((t) => { t.title = '  '; })], ['Zahl statt Text', mit((t) => { t.about = 5; })],
+      ['5 Kästen', mit((t) => { t.reasons.pop(); })], ['7 Kästen', mit((t) => { t.reasons.push({ title: 'x', text: 'y' }); })],
+      ['Kasten ohne text', mit((t) => { t.reasons[2].text = ''; })], ['Kasten null', mit((t) => { t.reasons[1] = null; })],
+      ['Kasten 6 ohne {home}', mit((t) => { t.reasons[5].text = 'nur {blog}'; })],
+      ['Kasten 6 ohne {blog}', mit((t) => { t.reasons[5].text = 'nur {home}'; })],
+    ].map(([name, texte]) => ({ fall: `(d) unvollständiges es: ${name}`, inhalt: JSON.stringify({ es: { notFound: texte } }),
+      erwartet: { es: { lang: 'en', texts: en } } })),
+    { fall: '(e) vollständiges en für fr', inhalt: JSON.stringify({ en: { notFound: enEigen } }),
+      erwartet: { fr: { lang: 'en', texts: enEigen }, en: { lang: 'en', texts: enEigen }, de: { lang: 'de', texts: de } } },
+    ...[
+      ['kaputtes JSON', '{"de": {"notFound": '], ['null', 'null'], ['Array', '[]'],
+      ['notFound als Text', JSON.stringify({ de: { notFound: 'x' }, fr: { notFound: 'x' } })],
+      ['notFound als Array', JSON.stringify({ de: { notFound: [] } })], ['Sprache null', JSON.stringify({ de: null })],
+    ].map(([name, inhalt]) => ({ fall: `(f) ${name}`, inhalt,
+      erwartet: { de: { lang: 'de', texts: de }, fr: { lang: 'en', texts: en }, 'de-AT': { lang: 'de', texts: de } } })),
+  ];
+  for (const { fall, inhalt, erwartet } of faelle) {
+    const ordner = await mitUebersetzungen(inhalt);
+    try {
+      const sprachen = Object.keys(erwartet);
+      const ergebnisse = k1496Texte(sprachen, ordner);
+      sprachen.forEach((sprache, i) => {
+        assert.deepEqual(ergebnisse[i], erwartet[sprache], `1496 k1.3: ${fall}, getNotFoundTexts(${JSON.stringify(sprache)}) ergab ${JSON.stringify(ergebnisse[i]).slice(0, 160)}`);
+      });
+    } finally {
+      await rm(ordner, { recursive: true, force: true });
+    }
+  }
+}
+
+/** 1496: GET mit beliebigen Kopfzeilen; Status, Kopfzeilen und Text. */
+function k1496Abruf(SITE, pfad, kopf = {}) {
+  const { hostname, port } = new URL(SITE);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname, port, path: pfad, method: 'GET', headers: kopf }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => resolve({ status: res.statusCode, kopf: res.headers, text }));
+      res.on('error', reject);
+    });
+    req.setTimeout(30000, () => req.destroy(new Error(`${pfad}: Antwort hängt`)));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** 1496: dekodiert die Entitäten, die Astro in Texten setzt. */
+function k1496Dekodiert(text) {
+  return text.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+/**
+ * 1496: der Bereich ab dem Element mit data-not-found bis zu seinem
+ * schließenden </div> (Zählung verschachtelter div), sonst null.
+ */
+function k1496Block(html) {
+  const marke = html.search(/<div\b[^>]*\sdata-not-found\b/);
+  if (marke < 0) return null;
+  const muster = /<div\b|<\/div>/g;
+  muster.lastIndex = marke;
+  let tiefe = 0;
+  for (let treffer = muster.exec(html); treffer; treffer = muster.exec(html)) {
+    tiefe += treffer[0] === '</div>' ? -1 : 1;
+    if (tiefe === 0) return html.slice(marke, treffer.index + '</div>'.length);
+  }
+  return null;
+}
+
+/** 1496: öffnendes Tag des Elements mit data-not-found. */
+function k1496Anfang(block) {
+  return block.slice(0, block.indexOf('>') + 1);
+}
+
+/** 1496: Inhalt von <title> und meta description. */
+function k1496Kopf(html) {
+  return {
+    title: html.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? null,
+    description: html.match(/<meta name="description" content="([^"]*)"/)?.[1] ?? null,
+  };
+}
+
+/** 1496: seitenSprache(pfad, locale) aus i18n.ts im Kindprozess. */
+function k1496SeitenSprache(pfad, locale, cwd) {
+  return tsAufruf(`import { seitenSprache } from ${JSON.stringify(path.resolve('src/config/i18n.ts'))};
+    console.log(seitenSprache(${JSON.stringify(pfad)}, ${JSON.stringify(locale)}));`, { cwd });
+}
+
+/** 1496: Server aus dist/ mit cwd in einem Ordner mit eigener site-config.json. */
+async function k1496Server(PORT, locale, uebersetzungen) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  const ordner = await mitUebersetzungen(uebersetzungen);
+  await mkdir(path.join(ordner, 'public/data/settings'), { recursive: true });
+  await writeFile(path.join(ordner, 'public/data/settings/site-config.json'),
+    JSON.stringify({ title: 'Seite 1496', description: 'Test der 404-Seite', url: 'https://example.com', locale }));
+  const env = { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, ARTICLE_STORE: '' };
+  delete env.POSTS_DIR;
+  delete env.PUBLIC_GA_MEASUREMENT_ID;
+  const server = spawn(process.execPath, [path.resolve('dist/server/entry.mjs')], { cwd: ordner, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  server.stdout.on('data', (d) => { log += d; });
+  server.stderr.on('data', (d) => { log += d; });
+  const stoppen = async () => {
+    if (server.exitCode === null) {
+      const beendet = new Promise((r) => server.once('exit', r));
+      server.kill();
+      await beendet;
+    }
+    await rm(ordner, { recursive: true, force: true });
+  };
+  if (!(await warteAuf(`${SITE}/health`))) {
+    await stoppen();
+    throw new Error(`1496: Astro-Server (${locale}) ist nicht hochgekommen: ${log}`);
+  }
+  return { SITE, ordner, stoppen, log: () => log };
+}
+
+/** K2.2: locale de_DE ohne translations.json ergibt eine deutsche 404-Seite. */
+async function test_1496_k2_2_deutsch(SITE, ordner, lauf) {
+  const englisch = /Page Not Found|Go Home|Browse Blog|Why Am I Seeing|Broken Link|Pro Tip/;
+  const skripte = {};
+  for (const pfad of ['/404', '/gibt-es-nicht-1496', '/administrator-faq']) {
+    const { status, kopf, text } = await k1496Abruf(SITE, pfad);
+    const fall = `${lauf} ${pfad}`;
+    skripte[pfad] = (text.match(/<script\b/g) ?? []).length;
+    assert.equal(status, 404, `1496 k2.2: ${fall}: Status ${status} statt 404`);
+    assert.match(text, /<html lang="de"/, `1496 k2.2: ${fall}: <html lang="de"> fehlt`);
+    const { title, description } = k1496Kopf(text);
+    assert.ok(title !== null && k1496Dekodiert(title).includes('404 - Seite nicht gefunden'), `1496 k2.2: ${fall}: <title> ist ${title}`);
+    assert.equal(k1496Dekodiert(description ?? ''), 'Die gesuchte Seite gibt es nicht. Stöbern Sie stattdessen im Blog.', `1496 k2.2: ${fall}: meta description ist ${description}`);
+    assert.match(text, /<h1\b[^>]*>\s*404\s*<\/h1>/, `1496 k2.2: ${fall}: <h1> mit 404 fehlt`);
+    assert.match(text, /<h2\b[^>]*>\s*Seite nicht gefunden\s*<\/h2>/, `1496 k2.2: ${fall}: <h2> mit Seite nicht gefunden fehlt`);
+    for (const [ziel, beschriftung] of [['/', 'Zur Startseite'], ['/blog', 'Zum Blog'], ['/about', 'Über uns']]) {
+      assert.match(text, new RegExp(`<a href="${ziel}"[^>]*>\\s*${beschriftung}\\s*</a>`), `1496 k2.2: ${fall}: Link href="${ziel}" mit ${beschriftung} fehlt`);
+    }
+    assert.match(text, /<meta name="robots" content="noindex/, `1496 k2.2: ${fall}: robots ohne noindex`);
+    assert.ok(kopf['content-security-policy'], `1496 k2.2: ${fall}: CSP-Header fehlt`);
+    const block = k1496Block(text);
+    assert.ok(block, `1496 k2.2: ${fall}: kein Element mit data-not-found`);
+    for (const [teil, inhalt] of [['data-not-found', block], ['<title>', title], ['meta description', description]]) {
+      assert.doesNotMatch(k1496Dekodiert(inhalt ?? ''), englisch, `1496 k2.2: ${fall}: englischer Rest in ${teil}`);
+    }
+    const sprache = k1496SeitenSprache(pfad, 'de_DE', ordner);
+    assert.equal(sprache, 'de', `1496 k2.2: ${fall}: seitenSprache ergibt ${sprache}, <html lang> ist de`);
+  }
+  return skripte;
+}
+
+/** K2.3: eigene Texte erscheinen escaped, die Link-Ziele bleiben fest. */
+async function test_1496_k2_3_eigeneTexteEscaped(SITE, lauf, skripteKonfig1) {
+  for (const pfad of ['/404', '/gibt-es-nicht-1496']) {
+    const { status, text } = await k1496Abruf(SITE, pfad);
+    const fall = `${lauf} ${pfad}`;
+    assert.equal(status, 404, `1496 k2.3: ${fall}: Status ${status} statt 404`);
+    assert.match(text, /<html lang="de"/, `1496 k2.3: ${fall}: <html lang="de"> fehlt`);
+    assert.ok(text.includes('Hier ist nichts &lt;img'), `1496 k2.3: ${fall}: eigener heading steht nicht escaped in der Antwort`);
+    assert.ok(!text.includes('<img src=x'), `1496 k2.3: ${fall}: <img src=x steht roh im HTML`);
+    assert.ok(!text.includes('<script>alert'), `1496 k2.3: ${fall}: <script>alert steht roh im HTML`);
+    assert.doesNotMatch(text, /href="javascript:/i, `1496 k2.3: ${fall}: Link mit javascript:`);
+    for (const ziel of ['/', '/blog', '/about']) assert.ok(text.includes(`href="${ziel}"`), `1496 k2.3: ${fall}: Link href="${ziel}" fehlt`);
+    assert.match(text, /<a href="\/"[^>]*>\s*javascript:alert\(1\)\s*<\/a>/, `1496 k2.3: ${fall}: eigener home-Text steht nicht als Text im Link auf /`);
+    const anzahl = (text.match(/<script\b/g) ?? []).length;
+    assert.equal(anzahl, skripteKonfig1[pfad], `1496 k2.3: ${fall}: ${anzahl} <script-Tags statt ${skripteKonfig1[pfad]} wie in Konfiguration 1`);
+  }
+}
+
+/** K2.4: fr_FR fällt auf Englisch zurück, der Block trägt lang="en". */
+async function test_1496_k2_4_rueckfall(SITE, ordner, lauf) {
+  for (const pfad of ['/404', '/gibt-es-nicht-1496']) {
+    const { status, text } = await k1496Abruf(SITE, pfad);
+    const fall = `${lauf} ${pfad}`;
+    assert.equal(status, 404, `1496 k2.4: ${fall}: Status ${status} statt 404`);
+    assert.match(text, /<html lang="fr"/, `1496 k2.4: ${fall}: <html lang="fr"> fehlt`);
+    const sprache = k1496SeitenSprache(pfad, 'fr_FR', ordner);
+    assert.equal(sprache, 'fr', `1496 k2.4: ${fall}: seitenSprache ergibt ${sprache}, <html lang> ist fr`);
+    const block = k1496Block(text);
+    assert.ok(block, `1496 k2.4: ${fall}: kein Element mit data-not-found`);
+    assert.match(k1496Anfang(block), /\slang="en"/, `1496 k2.4: ${fall}: Element mit data-not-found ohne lang="en"`);
+    assert.ok(k1496Dekodiert(block).includes('Page Not Found'), `1496 k2.4: ${fall}: Page Not Found fehlt im Block`);
+  }
+}
+
+/** K2.4: en_US bleibt englisch wie bisher, Accept-Language ändert nichts. */
+async function test_1496_k2_4_englisch(SITE, lauf) {
+  for (const pfad of ['/404', '/administrator-faq']) {
+    const fall = `${lauf} ${pfad}`;
+    const ohne = await k1496Abruf(SITE, pfad);
+    const mitDe = await k1496Abruf(SITE, pfad, { 'Accept-Language': 'de' });
+    for (const [art, { status, kopf, text }] of [['ohne Accept-Language', ohne], ['Accept-Language: de', mitDe]]) {
+      assert.equal(status, 404, `1496 k2.4: ${fall} (${art}): Status ${status} statt 404`);
+      assert.match(text, /<html lang="en"/, `1496 k2.4: ${fall} (${art}): <html lang="en"> fehlt`);
+      const block = k1496Block(text);
+      assert.ok(block, `1496 k2.4: ${fall} (${art}): kein Element mit data-not-found`);
+      const klar = k1496Dekodiert(block);
+      for (const teil of ['Page Not Found', 'Go Home', 'Why Am I Seeing This Page?']) {
+        assert.ok(klar.includes(teil), `1496 k2.4: ${fall} (${art}): ${teil} fehlt`);
+      }
+      assert.doesNotMatch(k1496Anfang(block), /\slang=/, `1496 k2.4: ${fall} (${art}): data-not-found trägt ein lang-Attribut`);
+      assert.doesNotMatch(String(kopf.vary ?? ''), /accept-language/i, `1496 k2.4: ${fall} (${art}): Vary nennt Accept-Language`);
+    }
+    assert.equal(k1496Block(mitDe.text), k1496Block(ohne.text), `1496 k2.4: ${fall}: Accept-Language: de ändert den Inhalt`);
+  }
+}
+
+/** 1496: class-Wert eines Tags (oder null). */
+function k1496Klasse(tag) {
+  return tag.match(/\sclass="([^"]*)"/)?.[1] ?? null;
+}
+
+/** K2.5: Aufbau und Klassen gleich in jeder Sprache (Klassen wie 404.astro auf ba73513). */
+async function test_1496_k2_5_struktur(SITE, lauf) {
+  const klassen = {
+    h1: 'text-6xl font-bold mb-4',
+    h2: 'text-3xl font-semibold mb-4',
+    h3: 'text-2xl font-semibold mb-6 text-center',
+    knoepfe: 'flex flex-wrap gap-4 justify-center mb-12',
+    '/': 'px-6 py-3 bg-text text-background rounded-full font-semibold hover:bg-text/90 transition-colors',
+    '/blog': 'px-6 py-3 border-2 border-text rounded-full font-semibold hover:bg-text hover:text-background transition-colors',
+    '/about': 'px-6 py-3 border-2 border-text rounded-full font-semibold hover:bg-text hover:text-background transition-colors',
+  };
+  for (const pfad of ['/404', '/gibt-es-nicht-1496']) {
+    const fall = `${lauf} ${pfad}`;
+    const { text } = await k1496Abruf(SITE, pfad);
+    const block = k1496Block(text);
+    assert.ok(block, `1496 k2.5: ${fall}: kein Element mit data-not-found`);
+    assert.doesNotMatch(k1496Anfang(block), /\sclass=/, `1496 k2.5: ${fall}: data-not-found trägt ein class-Attribut`);
+    const ueberschriften = [...block.matchAll(/<h([1-6])\b[^>]*>/g)];
+    assert.deepEqual(ueberschriften.map((t) => t[1]), ['1', '2', '3', '4', '4', '4', '4', '4', '4'], `1496 k2.5: ${fall}: Überschriften ${ueberschriften.map((t) => `h${t[1]}`).join(',')} statt h1,h2,h3,6×h4`);
+    for (const [i, stufe] of [[0, 'h1'], [1, 'h2'], [2, 'h3']]) {
+      assert.equal(k1496Klasse(ueberschriften[i][0]), klassen[stufe], `1496 k2.5: ${fall}: class von ${stufe} geändert`);
+    }
+    const container = [...block.matchAll(/<div\b[^>]*>((?:(?!<\/?div\b)[\s\S])*)<\/div>/g)]
+      .filter((t) => k1496Klasse(t[0].slice(0, t[0].indexOf('>') + 1)) === klassen.knoepfe);
+    assert.equal(container.length, 1, `1496 k2.5: ${fall}: Knopf-Container mit "${klassen.knoepfe}" ${container.length}-mal`);
+    const knoepfe = [...container[0][1].matchAll(/<a\b[^>]*>/g)].map((t) => t[0]);
+    assert.deepEqual(knoepfe.map((t) => t.match(/href="([^"]*)"/)?.[1]), ['/', '/blog', '/about'], `1496 k2.5: ${fall}: Knöpfe sind nicht genau /, /blog, /about`);
+    for (const knopf of knoepfe) {
+      const ziel = knopf.match(/href="([^"]*)"/)[1];
+      assert.equal(k1496Klasse(knopf), klassen[ziel], `1496 k2.5: ${fall}: class des Knopfs ${ziel} geändert`);
+    }
+    const kasten6 = block.slice(ueberschriften[8].index);
+    const tippLinks = [...kasten6.matchAll(/<a\b[^>]*href="([^"]*)"/g)].map((t) => t[1]).sort();
+    assert.deepEqual(tippLinks, ['/', '/blog'], `1496 k2.5: ${fall}: Kasten 6 hat die Links ${tippLinks.join(', ')} statt / und /blog`);
+  }
+}
+
+/** K2.6: lang im Block nur beim Rückfall, dann genau einmal am Element. */
+async function test_1496_k2_6_langVerteilung(SITE, lauf, erwartet) {
+  for (const pfad of ['/404', '/gibt-es-nicht-1496']) {
+    const fall = `${lauf} ${pfad}`;
+    const { text } = await k1496Abruf(SITE, pfad);
+    const block = k1496Block(text);
+    assert.ok(block, `1496 k2.6: ${fall}: kein Element mit data-not-found`);
+    const treffer = block.match(/ lang="[^"]*"/g) ?? [];
+    if (erwartet === null) {
+      assert.equal(treffer.length, 0, `1496 k2.6: ${fall}: lang-Attribute im Block: ${treffer.join(',')}`);
+    } else {
+      assert.deepEqual(treffer, [` lang="${erwartet}"`], `1496 k2.6: ${fall}: lang-Attribute im Block: ${treffer.join(',') || 'keine'}`);
+      assert.ok(k1496Anfang(block).includes(` lang="${erwartet}"`), `1496 k2.6: ${fall}: lang="${erwartet}" nicht am Element mit data-not-found`);
+    }
+  }
+}
+
+/** K3.1: das notFound-Beispiel im README ist vollständig und wird genutzt. */
+async function test_1496_k3_1_readmeBeispiel() {
+  const readme = await readFile(path.resolve('README.md'), 'utf8');
+  const beispiel = [...readme.matchAll(/```json\n([\s\S]*?)```/g)].map((t) => t[1]).find((b) => b.includes('notFound'));
+  assert.ok(beispiel, '1496 k3.1: README ohne JSON-Block mit notFound');
+  const daten = JSON.parse(beispiel);
+  const sprache = Object.keys(daten)[0];
+  assert.ok(daten[sprache]?.notFound, `1496 k3.1: README-Beispiel ohne ${sprache}.notFound`);
+  const ordner = await mitUebersetzungen(beispiel);
+  try {
+    const [ergebnis] = k1496Texte([sprache], ordner);
+    assert.deepEqual(ergebnis, { lang: sprache.split(/[-_]/)[0].toLowerCase(), texts: daten[sprache].notFound }, `1496 k3.1: getNotFoundTexts(${sprache}) nimmt das README-Beispiel nicht an: ${JSON.stringify(ergebnis).slice(0, 160)}`);
+  } finally {
+    await rm(ordner, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Karte 1496: Unit-Tests von getNotFoundTexts, dann drei Server-Läufe auf
+ * demselben Port: de_DE ohne translations.json, de_AT mit eigenen Texten, die
+ * aus Text, Titel und Link ausbrechen wollen, fr_FR ohne translations.json
+ * (englischer Rückfall).
+ */
+async function lauf1496(PORT) {
+  await test_1496_k1_1_eingebauteTexte();
+  await test_1496_k1_2_rueckfall();
+  await test_1496_k1_3_ueberschreibung();
+  await test_1496_k3_1_readmeBeispiel();
+
+  const boese = {
+    ...k1496Eingebaut().de,
+    heading: 'Hier ist nichts <img src=x onerror=alert(1)>',
+    title: 'Weg </title><script>alert(1)</script>',
+    home: 'javascript:alert(1)',
+    description: 'Beschreibung "><script>alert(2)</script>',
+  };
+  const konfig1 = 'lauf1496 Konfiguration 1 (de_DE)';
+  const konfig2 = 'lauf1496 Konfiguration 2 (de_AT, eigene Texte)';
+  const konfig3 = 'lauf1496 Konfiguration 3 (fr_FR)';
+  let laufend = null;
+  try {
+    laufend = await k1496Server(PORT, 'de_DE');
+    const skripte = await test_1496_k2_2_deutsch(laufend.SITE, laufend.ordner, konfig1);
+    await test_1496_k2_5_struktur(laufend.SITE, konfig1);
+    await test_1496_k2_6_langVerteilung(laufend.SITE, konfig1, null);
+    await laufend.stoppen();
+    laufend = null;
+
+    laufend = await k1496Server(PORT, 'de_AT', JSON.stringify({ de: { notFound: boese } }));
+    await test_1496_k2_3_eigeneTexteEscaped(laufend.SITE, konfig2, skripte);
+    await test_1496_k2_6_langVerteilung(laufend.SITE, konfig2, null);
+    await laufend.stoppen();
+    laufend = null;
+
+    laufend = await k1496Server(PORT, 'fr_FR');
+    await test_1496_k2_4_rueckfall(laufend.SITE, laufend.ordner, konfig3);
+    await test_1496_k2_5_struktur(laufend.SITE, konfig3);
+    await test_1496_k2_6_langVerteilung(laufend.SITE, konfig3, 'en');
+    await laufend.stoppen();
+    laufend = null;
+    console.log('E2E Lauf 1496 bestanden: getNotFoundTexts (DE/EN eingebaut, Rückfall Englisch, nur vollständige eigene Texte), 404-Seite deutsch bei de_DE, eigene Texte escaped mit festen Link-Zielen, fr_FR mit lang="en" am Block, Aufbau und Klassen unverändert');
+  } catch (fehler) {
+    if (laufend) process.stderr.write(`[astro 1496] ${laufend.log()}\n`);
+    throw fehler;
+  } finally {
+    if (laufend) await laufend.stoppen();
+  }
+}
+
+
 // Ohne VISIBLY_PUBLISH_DIRECTLY: Default ist direkt veröffentlichen.
 await lauf('files', 4399);
 await lauf('github', 4397, 'true');
@@ -4029,5 +4490,6 @@ await lauf('files', 4393, 'false');
 await ohneDaten(4395);
 await urlsUndEinwilligung(4391);
 await seitenLauf1495(4387);
+await lauf1496(4385);
 await hinterProxy(4389);
 await buildWarnung();
