@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deploy and redeploy.
 
 ### Changed
+- Translatable 404 page (2026-12-09, #1496): `/404` and every unknown path render the shared
+  component `src/components/common/NotFoundPage.astro` with texts from `getNotFoundTexts` in
+  `src/config/i18n.ts`. German and English are built in (German with "Sie"), the language comes
+  from `locale` (not Accept-Language). Own texts go into `translations.json` under
+  `"<lang>": { "notFound": { … } }` and only count when complete; otherwise the page falls back to
+  English and marks that block with `lang="en"`. Status 404, `noindex`, links, CSP and consent are
+  unchanged, the English texts stay word for word. See README, "404 page".
 - `@astrojs/tailwind` is removed (it supports astro up to 5 only). Tailwind 3 now runs as a
   PostCSS plugin through the new `postcss.config.cjs`; `tailwind.config.mjs` and the CSS stay as they were.
 - `AdminLayout.astro` uses `<ClientRouter />` (`<ViewTransitions />` was removed in astro 6).
