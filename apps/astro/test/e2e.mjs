@@ -2178,6 +2178,7 @@ async function test_1500_k1_4_loginVarianten(SITE, lauf) {
         assert.deepEqual(k1500Merkmale(antwort.text), [], `1500 k1.4: ${lauf} ${pfad} (ab ${start}), Cookie keins: Abfrage oder Google im Ziel`);
         break;
       }
+      assert.ok(antwort.ort, `1500 k1.4: ${lauf} ${pfad} (ab ${start}), Cookie keins: ${antwort.status} ohne Location`);
       pfad = antwort.ort;
     }
     assert.ok(kette.length - 1 <= 3, `1500 k1.4: ${lauf} ${start}, Cookie keins: mehr als drei Sprünge ${JSON.stringify(kette)}`);
