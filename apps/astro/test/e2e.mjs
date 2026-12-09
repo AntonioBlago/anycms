@@ -1955,6 +1955,84 @@ async function test_1508_k1_4_oeffentlichUndLogin(SITE, lauf) {
   assert.equal(login.ort, null, `1508 k1.4: ${fall}: Login ohne Sitzung leitet weiter`);
 }
 
+// --- Karte 1515: Punkt-Schreibweisen /./admin und /x/../admin per HTTP ---------
+
+/** Karte 1515 K1.1: Punkt-Schreibweisen von Admin-Pfaden, roh gesendet (fetch würde ./ und ../ auflösen). */
+const K1515_PFADE = ['/./admin/posts', '/x/../admin/posts', '/./admin', '/x/../admin'];
+
+/** Karte 1515: erste 200 Zeichen eines Antworttexts, einzeilig. */
+function k1515Anfang(text) {
+  return text.slice(0, 200).replace(/\s+/g, ' ');
+}
+
+/**
+ * Karte 1515 K1.1, K1.2, K1.4: ohne Sitzung nie eine Admin-Seite. Erlaubt sind
+ * 302 auf /admin/login (dann CSP mit frame-ancestors 'none' ohne Google und ein
+ * Sprung auf eine bedienbare Login-Seite), 404 ohne Location oder 400 ohne
+ * Location mit kurzem Text statt Seite. Mindestens eine 302 je Lauf, damit die
+ * Login- und CSP-Prüfung nicht leer läuft. Die Ausgangszeile steht vor den
+ * Prüfungen im Log, damit sie auch bei einem Fehlschlag lesbar ist.
+ */
+async function test_1515_k1_1_punktPfade(SITE, lauf) {
+  const ergebnisse = [];
+  for (const pfad of K1515_PFADE) {
+    for (const keks of [null, 'granted']) {
+      ergebnisse.push({ pfad, keks, antwort: await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks)) });
+    }
+  }
+  console.log(`1515 ausgang ${lauf}: ${ergebnisse.map(({ pfad, keks, antwort }) => `${pfad} [${keks ?? 'keins'}] -> ${antwort.status} ${antwort.ort || '-'}`).join(' | ')}`);
+  let umgeleitet = 0;
+  for (const { pfad, keks, antwort } of ergebnisse) {
+    const fall = `${lauf} ${JSON.stringify(pfad)}, Cookie ${keks ?? 'keins'}, Status ${antwort.status}, Location ${antwort.ort ?? 'keine'}`;
+    const anfang = k1515Anfang(antwort.text);
+    const login = antwort.status === 302 && antwort.ort === '/admin/login';
+    const abgelehnt = (antwort.status === 404 || antwort.status === 400) && antwort.ort === null;
+    assert.ok(login || abgelehnt, `1515 k1.1: ${fall}: erlaubt sind nur 302 auf /admin/login, 404 oder 400 ohne Location`);
+    assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `1515 k1.1: ${fall}: Admin-Markup ohne Sitzung: ${anfang}`);
+    if (antwort.status === 400) {
+      assert.ok(antwort.text.trim().length > 0, `1515 k1.1: ${fall}: 400 mit leerem Körper`);
+      assert.doesNotMatch(antwort.text, /<(html|body|form|input)\b/i, `1515 k1.1: ${fall}: 400 mit HTML-Seite: ${anfang}`);
+    }
+    if (!login) continue;
+    umgeleitet++;
+    assert.ok(antwort.csp, `1515 k1.2: ${fall}: Umleitung ohne CSP-Header`);
+    assert.deepEqual(pruefeFrameAncestors(antwort.csp, { admin: true }), [], `1515 k1.2: ${fall}: frame-ancestors nicht genau 'none': ${antwort.csp}`);
+    assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `1515 k1.2: ${fall}: Google im CSP-Header: ${antwort.csp}`);
+    const ziel = await k1493RohAbruf(SITE, antwort.ort, k1492Keks(null, keks));
+    const zielFall = `${fall}, Ziel ${antwort.ort} Status ${ziel.status}, Location ${ziel.ort ?? 'keine'}`;
+    const zielAnfang = k1515Anfang(ziel.text);
+    assert.equal(ziel.status, 200, `1515 k1.2: ${zielFall}: Login-Seite nicht mit 200 erreichbar (Schleife?)`);
+    assert.equal(ziel.ort, null, `1515 k1.2: ${zielFall}: Login-Seite leitet weiter`);
+    assert.match(ziel.text, /<form\b[^>]*method="POST"/i, `1515 k1.2: ${zielFall}: kein Formular mit method="POST": ${zielAnfang}`);
+    assert.match(ziel.text, /<input\b[^>]*type="email"/, `1515 k1.2: ${zielFall}: kein E-Mail-Feld: ${zielAnfang}`);
+    assert.match(ziel.text, /<input\b[^>]*type="password"/, `1515 k1.2: ${zielFall}: kein Passwortfeld: ${zielAnfang}`);
+    assert.match(ziel.text, /<button\b[^>]*type="submit"/, `1515 k1.2: ${zielFall}: kein Absende-Knopf: ${zielAnfang}`);
+  }
+  assert.ok(umgeleitet >= 1, `1515 k1.4: ${lauf}: kein Pfad aus K1515_PFADE mit 302, K1.2 wäre leer`);
+}
+
+/**
+ * Karte 1515 K1.3: /administrator-faq in Punkt-Schreibweise bleibt die
+ * öffentliche 404-Seite (CSP 'self', kein Login, kein Admin-Inhalt).
+ */
+async function test_1515_k1_3_oeffentlich(SITE, lauf) {
+  for (const pfad of ['/./administrator-faq', '/x/../administrator-faq']) {
+    for (const keks of [null, 'granted']) {
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      const fall = `${lauf} ${JSON.stringify(pfad)}, Cookie ${keks ?? 'keins'}, Status ${antwort.status}, Location ${antwort.ort ?? 'keine'}`;
+      const anfang = k1515Anfang(antwort.text);
+      assert.equal(antwort.status, 404, `1515 k1.3: ${fall}: öffentliche Seite nicht als 404`);
+      assert.equal(antwort.ort, null, `1515 k1.3: ${fall}: öffentliche Seite leitet weiter`);
+      assert.ok(antwort.csp, `1515 k1.3: ${fall}: ohne CSP-Header`);
+      assert.deepEqual(pruefeFrameAncestors(antwort.csp), [], `1515 k1.3: ${fall}: frame-ancestors nicht genau 'self': ${antwort.csp}`);
+      assert.match(antwort.text, /<h1\b[^>]*>\s*404\s*<\/h1>/, `1515 k1.3: ${fall}: <h1> mit 404 fehlt: ${anfang}`);
+      assert.doesNotMatch(antwort.text, /type="password"/, `1515 k1.3: ${fall}: Passwortfeld auf der öffentlichen Seite: ${anfang}`);
+      assert.doesNotMatch(antwort.text, /Admin Login/, `1515 k1.3: ${fall}: Admin Login auf der öffentlichen Seite: ${anfang}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `1515 k1.3: ${fall}: Admin-Markup auf der öffentlichen Seite: ${anfang}`);
+    }
+  }
+}
+
 /** K2.1, Runde 2: /admin-tipps und /adminx sind öffentlich wie /administrator-faq (404, kein Login, CSP 'self'). */
 async function test_1493_k2_1_weitereOeffentliche(SITE, lauf, adminKeks = null) {
   for (const pfad of ['/admin-tipps', '/adminx']) {
@@ -3091,6 +3169,8 @@ async function urlsUndEinwilligung(PORT) {
     await test_1493_k1_4_punktSegmente(SITE, 'urlsUndEinwilligung');
     await test_1508_k1_1_kodiertUndBackslash(SITE, 'urlsUndEinwilligung');
     await test_1508_k1_4_oeffentlichUndLogin(SITE, 'urlsUndEinwilligung');
+    await test_1515_k1_1_punktPfade(SITE, 'urlsUndEinwilligung');
+    await test_1515_k1_3_oeffentlich(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_5_loginOhneSchleife(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_6_adminOhneEinwilligung(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'urlsUndEinwilligung');
@@ -3809,6 +3889,8 @@ async function ohneDaten(PORT) {
     await test_1493_k1_4_punktSegmente(SITE, 'ohneDaten');
     await test_1508_k1_1_kodiertUndBackslash(SITE, 'ohneDaten');
     await test_1508_k1_4_oeffentlichUndLogin(SITE, 'ohneDaten');
+    await test_1515_k1_1_punktPfade(SITE, 'ohneDaten');
+    await test_1515_k1_3_oeffentlich(SITE, 'ohneDaten');
     await test_1493_k1_5_loginOhneSchleife(SITE, 'ohneDaten');
     await test_1493_k1_6_adminOhneEinwilligung(SITE, 'ohneDaten', keks);
     await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'ohneDaten', keks);
