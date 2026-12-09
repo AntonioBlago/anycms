@@ -281,7 +281,7 @@ export function gaFreigabe(
   if (!gaId) return false;
   if (istAdminPfad(pfad)) return false;
   if (keks !== 'granted') return false;
-  return getConsentTexts(seitenSprache(pfad, locale), gaId) !== null;
+  return getConsentTexts(seitenSprache(normalisierterPfad(pfad), locale), gaId) !== null;
 }
 
 /**
@@ -291,37 +291,107 @@ export function gaFreigabe(
  * pathname would not look like /admin. Decodes percent escapes (repeatedly,
  * bounded, so double encoding cannot hide a segment either), turns `\` into
  * `/`, collapses duplicate slashes and resolves `.` and `..` segments. A
- * broken escape keeps the text decoded so far. Case stays as it is;
- * istAdminPfad compares case-insensitively.
+ * broken escape stays as it is, the other escapes still decode. Case stays as
+ * it is. Only the page language reads this result; the admin decision is
+ * istAdminPfad on the raw path, which also looks at the stages before it.
  */
 export function normalisierterPfad(pfad: string): string {
-  let text = pfad;
-  for (let runde = 0; runde < 5 && text.includes('%'); runde++) {
-    let neu: string;
+  return punkteAufgeloest(dekodierStufen(pfad).stufen.at(-1) ?? pfad);
+}
+
+/** Card 1493, round 2: decoding rounds before a path counts as "in doubt". */
+const DEKODIER_RUNDEN = 5;
+
+/**
+ * Decodes every run of percent escapes on its own, so one broken escape does
+ * not stop the rest of the path from decoding (`/%61dmin/posts%E0%A4%A` still
+ * shows `/admin/…`). A run that is not valid UTF-8 decodes its ASCII bytes and
+ * keeps the other bytes as escapes.
+ */
+function jeFolgeDekodiert(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (folge) => {
     try {
-      neu = decodeURIComponent(text);
+      return decodeURIComponent(folge);
     } catch {
-      break;
+      return folge.replace(/%([0-9A-Fa-f]{2})/g, (escape, hex: string) => {
+        const byte = Number.parseInt(hex, 16);
+        return byte < 0x80 ? String.fromCharCode(byte) : escape;
+      });
     }
-    if (neu === text) break;
+  });
+}
+
+/**
+ * The raw path and every decoding stage after it (at most DEKODIER_RUNDEN).
+ * `fertig` is false when the last stage would still decode further.
+ */
+function dekodierStufen(pfad: string): { stufen: string[]; fertig: boolean } {
+  const stufen = [pfad];
+  let text = pfad;
+  for (let runde = 0; runde < DEKODIER_RUNDEN; runde++) {
+    const neu = jeFolgeDekodiert(text);
+    if (neu === text) return { stufen, fertig: true };
+    stufen.push(neu);
     text = neu;
   }
+  return { stufen, fertig: jeFolgeDekodiert(text) === text };
+}
+
+/** `\` to `/`, then the segments of a path; `aufloesen` also resolves `..`. */
+function segmentPfad(text: string, aufloesen: boolean): string {
   const segmente: string[] = [];
   const teile = text.replace(/\\/g, '/').split('/');
   for (const teil of teile.slice(1)) {
-    if (teil === '.') continue;
-    if (teil === '..') { segmente.pop(); continue; }
-    if (teil === '') continue;
+    if (teil === '.' || teil === '') continue;
+    if (teil === '..' && aufloesen) { segmente.pop(); continue; }
     segmente.push(teil);
   }
   const ende = teile.length > 1 && teile.at(-1) === '' && segmente.length > 0 ? '/' : '';
   return `/${segmente.join('/')}${ende}`;
 }
 
-/** /admin or below (case-insensitive), not /administrator or /admins. */
-export function istAdminPfad(pfad: string): boolean {
+/** Duplicate slashes collapsed, `.` and `..` resolved. */
+function punkteAufgeloest(text: string): string {
+  return segmentPfad(text, true);
+}
+
+/** /admin or below (case-insensitive), not /administrator or /admins; no decoding. */
+function istAdminSegment(pfad: string): boolean {
   const klein = pfad.toLowerCase();
   return klein === '/admin' || klein.startsWith('/admin/');
+}
+
+/**
+ * The one admin rule (card 1493): session check, frame-ancestors 'none',
+ * Google lock and cache rule. Fail-closed (round 2, boss decision after the
+ * data-security finding): a path is an admin path when the admin segment shows
+ * on the raw path, on any decoding stage (as it is or with duplicate slashes
+ * and `.` collapsed, before `..` is resolved) or on the resolved result. Only
+ * what is admin on no stage is public. A path that would still decode after
+ * DEKODIER_RUNDEN rounds counts as admin. So `/admin/edit/..%2flogin` stays an
+ * admin path even though it resolves to /admin/login, and
+ * `/admin/edit/..%2f..%2fposts` even though it resolves to /posts.
+ */
+export function istAdminPfad(pfad: string): boolean {
+  const { stufen, fertig } = dekodierStufen(pfad);
+  if (!fertig) return true;
+  return stufen.some((stufe) =>
+    istAdminSegment(stufe) || istAdminSegment(segmentPfad(stufe, false)) || istAdminSegment(punkteAufgeloest(stufe)));
+}
+
+/**
+ * Card 1493, round 2: CSP of the middleware's redirect to /admin/login. The
+ * redirect has no body; it may not be framed and allows nothing else.
+ */
+export const ADMIN_UMLEITUNG_CSP = "default-src 'none'; frame-ancestors 'none'";
+
+/**
+ * Card 1493, round 2: the login page is exempt from the session check only
+ * when the raw path is exactly /admin/login (case counts). Encoded or dotted
+ * variants that resolve to /admin/login (`/admin/edit/..%2flogin`) are not.
+ */
+export function istLoginAusnahme(rohPfad: string): boolean {
+  return rohPfad === '/admin/login';
 }
 
 /**

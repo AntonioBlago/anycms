@@ -1816,6 +1816,87 @@ async function test_1493_k1_4_adminSchreibweisen(SITE, lauf) {
   assert.doesNotMatch(kaputt.text, K1493_ADMIN_MARKUP, `1493 k1.4: ${lauf} /admin/%E0%A4%A mit Admin-Markup`);
 }
 
+/**
+ * K1.4, Runde 2 (Befund data-security): Pfade, die erst nach dem Dekodieren
+ * und Auflösen von `..` das Admin-Segment verlieren oder die Login-Seite
+ * treffen. Astro dekodiert anders als die Middleware; die Regel muss deshalb
+ * auf jeder Stufe Admin erkennen (fail-closed).
+ */
+const K1493_PUNKT_PFADE = ['/admin/edit/..%2flogin', '/admin/edit/..%2f..%2fposts', '/admin/edit/%2e%2e%2flogin',
+  '/%61dmin/posts%E0%A4%A'];
+
+/** K1.4, Runde 2: istAdminPfad fail-closed auf jeder Dekodierstufe, Login-Ausnahme nur auf dem Rohpfad. */
+async function test_1493_k1_4_failClosedRegel() {
+  const faelle = [
+    ['/admin/edit/..%2flogin', true], ['/admin/edit/..%2f..%2fposts', true], ['/admin/edit/%2e%2e%2flogin', true],
+    ['/%61dmin/posts%E0%A4%A', true], ['/blog/..%2fadmin/posts', true], ['/%2561dmin/posts', true],
+    ['/%25252525252561dmin', true], ['/admin-tipps', false], ['/adminx', false], ['/blog/%E0%A4%A', false],
+    ['/administrator-faq', false], ['/admins', false], ['/admin-hilfe', false],
+  ];
+  const login = ['/admin/login', '/admin/edit/..%2flogin', '/admin/edit/%2e%2e%2flogin', '//admin/login', '/ADMIN/LOGIN',
+    '/admin/%6Cogin', '/admin/login/'];
+  const ergebnis = JSON.parse(tsAufruf(`import { istAdminPfad, istLoginAusnahme } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify({ admin: ${JSON.stringify(faelle.map(([p]) => p))}.map(istAdminPfad),
+      login: ${JSON.stringify(login)}.map(istLoginAusnahme) }));`));
+  for (const [i, [pfad, admin]] of faelle.entries()) {
+    assert.equal(ergebnis.admin[i], admin, `1493 k1.4 Runde 2: istAdminPfad(${pfad}) ist ${ergebnis.admin[i]}, erwartet ${admin}`);
+  }
+  assert.deepEqual(ergebnis.login, login.map((p) => p === '/admin/login'), `1493 k1.4 Runde 2: Login-Ausnahme nur für den Rohpfad /admin/login: ${JSON.stringify(ergebnis.login)}`);
+  const quelle = await readFile(path.resolve('src/middleware.ts'), 'utf8');
+  assert.match(quelle, /istLoginAusnahme\(/, '1493 k1.4 Runde 2: middleware.ts prüft die Login-Ausnahme nicht über istLoginAusnahme');
+  assert.doesNotMatch(quelle, /!==\s*'\/admin\/login'/, '1493 k1.4 Runde 2: middleware.ts vergleicht die Login-Ausnahme selbst');
+}
+
+/**
+ * K1.4, Runde 2: ohne Sitzung nie 200 mit Admin-Markup. Antwort 302 auf den
+ * Login (die Middleware antwortet vor der Seite, deren Frontmatter also keine
+ * Datei liest) oder 404; der CSP-Header trägt frame-ancestors 'none' und
+ * keinen Google-Host, auch mit granted. Ausnahme: ungültige Kodierung, siehe unten.
+ */
+async function test_1493_k1_4_punktSegmente(SITE, lauf) {
+  for (const pfad of K1493_PUNKT_PFADE) {
+    for (const keks of [null, 'granted']) {
+      const fall = `1493 k1.4 Runde 2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      let gueltig = true;
+      try { decodeURI(pfad); } catch { gueltig = false; }
+      if (!gueltig) {
+        // Ungültige Kodierung (/%61dmin/posts%E0%A4%A): Astro 7.4 antwortet vor
+        // Middleware und Routing mit 400 (rejectInvalidEncoding; der Node-Adapter
+        // schreibt "Bad request."), ohne Seite und ohne CSP. Kein anderer
+        // Ausgang ist hier erlaubt.
+        assert.equal(antwort.status, 400, `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+        assert.equal(antwort.ort, null, `${fall} mit Location ${antwort.ort}`);
+        assert.doesNotMatch(antwort.text, /<(html|body|form|input)\b/i, `${fall}: 400 mit Seite: ${antwort.text.slice(0, 200)}`);
+        assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Markup ohne Sitzung`);
+        if (antwort.csp) assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `${fall}: Google im CSP-Header: ${antwort.csp}`);
+        continue;
+      }
+      assert.ok(antwort.status === 404 || (antwort.status === 302 && antwort.ort === '/admin/login'),
+        `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Markup ohne Sitzung`);
+      assert.ok(antwort.csp, `${fall} ohne CSP-Header`);
+      assert.deepEqual(pruefeFrameAncestors(antwort.csp, { admin: true }), [], `${fall}: ${antwort.csp}`);
+      assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `${fall}: Google im CSP-Header: ${antwort.csp}`);
+    }
+  }
+}
+
+/** K2.1, Runde 2: /admin-tipps und /adminx sind öffentlich wie /administrator-faq (404, kein Login, CSP 'self'). */
+async function test_1493_k2_1_weitereOeffentliche(SITE, lauf, adminKeks = null) {
+  for (const pfad of ['/admin-tipps', '/adminx']) {
+    for (const { keks, sitzung } of k1493Faelle(adminKeks)) {
+      const fall = `1493 k2.1 Runde 2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}${sitzung ? ', mit Sitzung' : ''}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(sitzung, keks));
+      assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+      assert.equal(antwort.ort, null, `${fall} mit Location ${antwort.ort}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Seite statt öffentlicher Seite`);
+      assert.ok(antwort.csp, `${fall} ohne CSP-Header`);
+      assert.deepEqual(pruefeFrameAncestors(antwort.csp), [], `${fall}: ${antwort.csp}`);
+    }
+  }
+}
+
 /** K1.5: Varianten der Login-Seite leiten genau einmal auf /admin/login, ohne Schleife. */
 async function test_1493_k1_5_loginOhneSchleife(SITE, lauf) {
   const login = await k1493RohAbruf(SITE, '/admin/login', null);
@@ -2596,9 +2677,12 @@ async function urlsUndEinwilligung(PORT) {
     await test_1493_k1_1_eineRegel();
     await test_1493_k1_2_adminOhneSitzung(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_4_adminSchreibweisen(SITE, 'urlsUndEinwilligung');
+    await test_1493_k1_4_failClosedRegel();
+    await test_1493_k1_4_punktSegmente(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_5_loginOhneSchleife(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_6_adminOhneEinwilligung(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'urlsUndEinwilligung');
+    await test_1493_k2_1_weitereOeffentliche(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_2_oeffentlicheCsp(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'urlsUndEinwilligung', true);
     await test_1493_k2_4_oeffentlicherCache(SITE, 'urlsUndEinwilligung', true);
@@ -3301,9 +3385,11 @@ async function ohneDaten(PORT) {
     await test_1493_k1_2_adminOhneSitzung(SITE, 'ohneDaten');
     await test_1493_k1_3_adminMitSitzung(SITE, 'ohneDaten', keks);
     await test_1493_k1_4_adminSchreibweisen(SITE, 'ohneDaten');
+    await test_1493_k1_4_punktSegmente(SITE, 'ohneDaten');
     await test_1493_k1_5_loginOhneSchleife(SITE, 'ohneDaten');
     await test_1493_k1_6_adminOhneEinwilligung(SITE, 'ohneDaten', keks);
     await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'ohneDaten', keks);
+    await test_1493_k2_1_weitereOeffentliche(SITE, 'ohneDaten', keks);
     await test_1493_k2_2_oeffentlicheCsp(SITE, 'ohneDaten', keks);
     await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'ohneDaten', false);
     await test_1493_k2_4_oeffentlicherCache(SITE, 'ohneDaten', false);

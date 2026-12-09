@@ -2,13 +2,14 @@ import { defineMiddleware } from 'astro:middleware';
 import { isValidSession } from './lib/session';
 import { originOf } from './lib/allowed-domains';
 import {
+  ADMIN_UMLEITUNG_CSP,
   CONSENT_KEKS,
   GA_FREI_LOCAL,
   cacheKopfPrivat,
   einwilligungsabhaengig,
   gaFreigabe,
   istAdminPfad,
-  normalisierterPfad,
+  istLoginAusnahme,
   richtlinieMitFreigabe,
   richtlinieMitRahmen,
 } from './lib/csp';
@@ -28,18 +29,23 @@ if (siteUrlLaufzeit && siteUrlLaufzeit !== __BUILT_SITE_URL__) {
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const url = new URL(context.request.url);
-  // Card 1493: one normalized path for the session check and all CSP rules,
-  // the way Astro routes it (decoded, duplicate slashes collapsed).
-  const pfad = normalisierterPfad(url.pathname);
+  // Card 1493: the same raw path for the session check and all CSP rules.
+  // istAdminPfad (csp.ts) decodes and normalizes it itself and is fail-closed:
+  // admin when the raw path, any decoding stage or the resolved result is.
+  const pfad = url.pathname;
 
-  // Admin route by path segment (/admin or /admin/…, any case), except
-  // exactly the login page. /administrator-faq or /admins are public pages.
-  if (istAdminPfad(pfad) && pfad !== '/admin/login') {
+  // Admin route by path segment (/admin or /admin/…, any case), except the
+  // login page, and that only when the raw path is exactly /admin/login.
+  // /administrator-faq or /admins are public pages.
+  if (istAdminPfad(pfad) && !istLoginAusnahme(pfad)) {
     const sessionToken = context.cookies.get('admin-session');
 
     // If not authenticated, redirect to login
     if (!isValidSession(sessionToken?.value)) {
-      return context.redirect('/admin/login');
+      const umleitung = context.redirect('/admin/login');
+      // Card 1493, round 2: the redirect itself may not be framed either.
+      umleitung.headers.set('content-security-policy', ADMIN_UMLEITUNG_CSP);
+      return umleitung;
     }
   }
 
