@@ -5,9 +5,11 @@ import { getConsentTexts } from '../../config/i18n';
 export interface Props {
   siteName?: string;
   lang?: string;
+  /** Card 1500: false where BaseLayout renders no CookieConsent (admin paths). */
+  einwilligung?: boolean;
 }
 
-const { siteName = SITE_CONFIG.title, lang } = Astro.props;
+const { siteName = SITE_CONFIG.title, lang, einwilligung = true } = Astro.props;
 // null without a measurement id or without consent texts for this language
 // (card 1382, fail closed): then there is no "Cookie settings" button.
 const consent = GA_MEASUREMENT_ID ? getConsentTexts(lang, GA_MEASUREMENT_ID) : null;
@@ -30,7 +32,7 @@ const currentYear = new Date().getFullYear();
         <a href="/blog" class="hover:text-text transition-colors">Blog</a>
         <span class="text-text-muted/50">•</span>
         <a href="/about" class="hover:text-text transition-colors">About</a>
-        {consent && (
+        {einwilligung && consent && (
           <>
             <span class="text-text-muted/50">•</span>
             <!-- ANYCMS PATCH: withdraw or give consent at any time (CookieConsent).

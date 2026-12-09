@@ -6,7 +6,7 @@ import SEOHead from '../components/seo/SEOHead.astro';
 import ThemeToggle from '../components/common/ThemeToggle.astro';
 import LanguageSwitcher from '../components/common/LanguageSwitcher.astro';
 import StructuredData from '../components/StructuredData.astro';
-import { THEME_SKRIPT } from '../lib/csp';
+import { THEME_SKRIPT, istAdminPfad } from '../lib/csp';
 import SearchModal from '../components/search/SearchModal.astro';
 import '../assets/styles/global.css';
 
@@ -75,6 +75,11 @@ const isPolicyPage = Astro.url.pathname.includes('terms-of-service') ||
 const isBlogPage = Astro.url.pathname.includes('/blog') || Astro.url.pathname.startsWith('/page/');
 
 const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
+
+// Card 1500: no consent prompt under /admin (also /admin/login). Same rule as
+// session protection and gaFreigabe (src/lib/csp.ts), fail-closed: without the
+// prompt there is no consent and no Google. The footer button goes with it.
+const einwilligung = !istAdminPfad(Astro.url.pathname);
 ---
 
 <!DOCTYPE html>
@@ -200,12 +205,12 @@ const pageLanguage = currentLanguage || SITE_CONFIG.locale.split('_')[0];
       <main class="flex-grow">
         <slot />
       </main>
-      <Footer siteName={siteName} lang={pageLanguage} />
+      <Footer siteName={siteName} lang={pageLanguage} einwilligung={einwilligung} />
     </div>
     
     <!-- Search Modal (only on pages with search) -->
     {!hideSearch && <SearchModal />}
 
-    <CookieConsent lang={pageLanguage} />
+    {einwilligung && <CookieConsent lang={pageLanguage} />}
   </body>
 </html>
