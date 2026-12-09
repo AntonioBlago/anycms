@@ -2081,12 +2081,167 @@ async function test_1493_k1_6_adminOhneEinwilligung(SITE, lauf, adminKeks = null
     assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `${fall}: Google im CSP-Header: ${antwort.csp}`);
     assert.doesNotMatch(antwort.text, /<script\b[^>]*\bdata-ga-frei=/, `${fall}: Google-Freigabe auf einer Admin-Seite`);
     if (pfad === '/admin/login') {
-      // login.astro nutzt BaseLayout, CookieConsent rendert dort mit Mess-ID
-      // die Abfrage wie vor dieser Karte (außerhalb der Dateigrenze, Vertrag
-      // v002 K1.6); Pflicht ist hier: keine Freigabe, kein Google im Header.
+      // Seit Karte 1500 zeigt /admin/login keine Abfrage mehr; die strengere
+      // Prüfung (alle Cookie-Stände, Fußknopf, CSP) steht in
+      // test_1500_k1_2_loginOhneEinwilligung.
       continue;
     }
     assert.doesNotMatch(antwort.text, /data-consent data-ga-id/, `${fall}: Einwilligungsabfrage auf einer Admin-Seite`);
+  }
+}
+
+// --- Karte 1500: keine Einwilligungsabfrage auf /admin/login ------------------
+
+/** K1.2: Merkmale der Einwilligungsabfrage und von Google, die auf /admin/login fehlen. */
+const K1500_MERKMALE = ['consent-banner', 'id="consent-', 'aria-labelledby="consent-title"', 'aria-describedby="consent-text"',
+  '<script data-consent', 'data-ga-id', 'data-ga-frei', 'data-consent-open', 'googletagmanager'];
+/** K1.5: öffentliche Pfade, die ihre Abfrage behalten (auch mit Admin-Wortanfang). */
+const K1500_OEFFENTLICH = ['/', '/blog/rueckbildung-1', '/404', '/about', '/administrator-faq', '/admins', '/admin-hilfe',
+  '/admin-tipps', '/adminx', '/de/blog/category/rueckbildung-tipps'];
+
+/** K1.2/K1.4: Merkmale aus K1500_MERKMALE, die im Text stehen. */
+function k1500Merkmale(text) {
+  return K1500_MERKMALE.filter((m) => text.includes(m));
+}
+
+/** Link-Bereich des Fußes (Blog, About, ggf. Cookie-Einstellungen) oder null. */
+function k1500FussLinks(text) {
+  return text.match(/<div class="flex flex-wrap justify-center gap-3[^"]*">([\s\S]*?)<\/div>/)?.[1] ?? null;
+}
+
+/**
+ * K1.2: /admin/login ohne Sitzung zeigt bei jedem Cookie-Stand keine Abfrage
+ * und kein Google, die CSP ist streng und der Text hängt nicht vom Cookie ab.
+ */
+async function test_1500_k1_2_loginOhneEinwilligung(SITE, lauf) {
+  const texte = [];
+  for (const keks of K1492_KEKSE) {
+    const fall = `${lauf} /admin/login, Cookie ${keks ?? 'keins'}`;
+    const antwort = await k1493RohAbruf(SITE, '/admin/login', k1492Keks(null, keks));
+    assert.equal(antwort.status, 200, `1500 k1.2: ${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+    assert.deepEqual(k1500Merkmale(antwort.text), [], `1500 k1.2: ${fall}: Einwilligungsabfrage oder Google im Text`);
+    assert.deepEqual(gaAnfragen(antwort.text), [], `1500 k1.2: ${fall}: lädt Google Analytics`);
+    const kopf = cspKopf({ status: antwort.status, headers: new Headers(antwort.csp ? { 'content-security-policy': antwort.csp } : {}) }, fall);
+    assert.doesNotMatch(kopf, GOOGLE_IM_KOPF, `1500 k1.2: ${fall}: Google im CSP-Header: ${kopf}`);
+    assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: false }), [], `1500 k1.2: ${fall}: Richtlinie ${kopf}`);
+    assert.deepEqual(pruefeFrameAncestors(kopf, { admin: true }), [], `1500 k1.2: ${fall}: frame-ancestors ${kopf}`);
+    assert.deepEqual(inlineSkripteGedeckt(antwort.text, kopf, SITE), [], `1500 k1.2: ${fall}: Inline-Skripte nicht gedeckt`);
+    texte.push(antwort.text);
+  }
+  for (const [i, keks] of K1492_KEKSE.entries()) {
+    assert.equal(texte[i], texte[0], `1500 k1.2: ${lauf} /admin/login, Cookie ${keks ?? 'keins'}: Text weicht vom Text ohne Cookie ab`);
+  }
+}
+
+/** K1.3: Login-Seite mit Formular, Theme-Skript und Fuß ohne verwaistes Trennzeichen. */
+async function test_1500_k1_3_loginBenutzbar(SITE, lauf, mitMessId) {
+  const TRENNER = /<span class="text-text-muted\/50">•<\/span>/g;
+  const fall = `${lauf} /admin/login, Cookie keins`;
+  const { status, text } = await k1493RohAbruf(SITE, '/admin/login', null);
+  assert.equal(status, 200, `1500 k1.3: ${fall} ergab ${status}`);
+  assert.match(text, /<h1\b[^>]*>\s*Admin Login\s*<\/h1>/, `1500 k1.3: ${fall}: <h1> mit Admin Login fehlt`);
+  assert.match(text, /<form\b[^>]*method="POST"/i, `1500 k1.3: ${fall}: Formular mit method="POST" fehlt`);
+  assert.match(text, /<input\b(?=[^>]*type="email")(?=[^>]*name="email")[^>]*>/, `1500 k1.3: ${fall}: E-Mail-Feld fehlt`);
+  assert.match(text, /<label\b[^>]*for="email"/, `1500 k1.3: ${fall}: Label für email fehlt`);
+  assert.match(text, /<input\b(?=[^>]*type="password")(?=[^>]*name="password")[^>]*>/, `1500 k1.3: ${fall}: Passwortfeld fehlt`);
+  assert.match(text, /<label\b[^>]*for="password"/, `1500 k1.3: ${fall}: Label für password fehlt`);
+  assert.match(text, /<button\b[^>]*type="submit"/, `1500 k1.3: ${fall}: Absende-Knopf fehlt`);
+  pruefeThemeVorRender(text, `1500 k1.3: ${fall}`);
+  const fuss = text.match(/<footer[\s\S]*?<\/footer>/)?.[0] ?? '';
+  assert.ok(fuss, `1500 k1.3: ${fall}: Fuß fehlt`);
+  for (const ziel of ['/blog', '/about']) assert.ok(fuss.includes(`href="${ziel}"`), `1500 k1.3: ${fall}: Fuß ohne href="${ziel}"`);
+  const links = k1500FussLinks(text);
+  assert.ok(links !== null, `1500 k1.3: ${fall}: Link-Bereich des Fußes fehlt`);
+  assert.equal((links.match(TRENNER) ?? []).length, 1, `1500 k1.3: ${fall}: Zahl der Trennzeichen im Fuß nicht 1: ${links}`);
+  const nachAbout = links.slice(links.indexOf('href="/about"'));
+  assert.doesNotMatch(nachAbout, /<span|<button/, `1500 k1.3: ${fall}: nach About steht noch ein Trennzeichen oder Knopf: ${nachAbout}`);
+  const about = await k1493RohAbruf(SITE, '/about', null);
+  const aboutLinks = k1500FussLinks(about.text) ?? '';
+  const erwartet = mitMessId ? 2 : 1;
+  assert.equal((aboutLinks.match(TRENNER) ?? []).length, erwartet, `1500 k1.3: ${lauf} /about, Cookie keins: Zahl der Trennzeichen im Fuß nicht ${erwartet}: ${aboutLinks}`);
+}
+
+/** K1.4: /admin/login?x=1, /admin/login/ und /ADMIN/LOGIN ohne Abfrage, ohne Schleife. */
+async function test_1500_k1_4_loginVarianten(SITE, lauf) {
+  const query = await k1493RohAbruf(SITE, '/admin/login?x=1', null);
+  assert.equal(query.status, 200, `1500 k1.4: ${lauf} /admin/login?x=1, Cookie keins ergab ${query.status}`);
+  assert.deepEqual(k1500Merkmale(query.text), [], `1500 k1.4: ${lauf} /admin/login?x=1, Cookie keins: Abfrage oder Google im Text`);
+  for (const start of ['/admin/login/', '/ADMIN/LOGIN']) {
+    const kette = [];
+    let pfad = start;
+    for (let abruf = 0; abruf < 4; abruf++) {
+      assert.ok(!kette.some((k) => k.pfad === pfad), `1500 k1.4: ${lauf} ${start}, Cookie keins: Schleife ${JSON.stringify(kette)}`);
+      const antwort = await k1493RohAbruf(SITE, pfad, null);
+      kette.push({ pfad, status: antwort.status, ort: antwort.ort });
+      assert.doesNotMatch(antwort.text, /consent-banner|data-consent|data-ga-id/, `1500 k1.4: ${lauf} ${pfad} (ab ${start}), Cookie keins: Abfrage in der Kette`);
+      if (antwort.status < 300 || antwort.status >= 400) {
+        assert.deepEqual(k1500Merkmale(antwort.text), [], `1500 k1.4: ${lauf} ${pfad} (ab ${start}), Cookie keins: Abfrage oder Google im Ziel`);
+        break;
+      }
+      pfad = antwort.ort;
+    }
+    assert.ok(kette.length - 1 <= 3, `1500 k1.4: ${lauf} ${start}, Cookie keins: mehr als drei Sprünge ${JSON.stringify(kette)}`);
+    assert.equal(kette.length, 2, `1500 k1.4: ${lauf} ${start}, Cookie keins: nicht genau eine Umleitung ${JSON.stringify(kette)}`);
+    assert.equal(kette[0].ort, '/admin/login', `1500 k1.4: ${lauf} ${start}, Cookie keins: leitet auf ${kette[0].ort}`);
+    assert.equal(kette[1].status, 200, `1500 k1.4: ${lauf} ${start}, Cookie keins: Ziel ergab ${kette[1].status}`);
+  }
+}
+
+/** K1.5: öffentliche Pfade fragen mit Mess-ID wie bisher, ohne Mess-ID nie. */
+async function test_1500_k1_5_oeffentlichMitAbfrage(SITE, lauf, mitMessId) {
+  for (const pfad of K1500_OEFFENTLICH) {
+    for (const keks of K1492_KEKSE) {
+      const fall = `${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const { text } = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      if (!mitMessId) {
+        assert.doesNotMatch(text, /consent-banner|data-consent|googletagmanager/, `1500 k1.5: ${fall}: Abfrage oder Google ohne Mess-ID`);
+        continue;
+      }
+      const skripte = text.match(/<script data-consent\b[^>]*>/g) ?? [];
+      assert.equal(skripte.length, 1, `1500 k1.5: ${fall}: nicht genau ein <script data-consent>`);
+      assert.match(skripte[0], /data-ga-id="G-E2ETEST"/, `1500 k1.5: ${fall}: <script data-consent> ohne data-ga-id="G-E2ETEST"`);
+      assert.ok(text.includes('id="consent-banner"'), `1500 k1.5: ${fall}: id="consent-banner" fehlt`);
+      assert.equal((text.match(/<button type="button" data-consent-open/g) ?? []).length, 1, `1500 k1.5: ${fall}: nicht genau ein Fußknopf data-consent-open`);
+      assert.deepEqual(gaAnfragen(text), [], `1500 k1.5: ${fall}: lädt Google Analytics im HTML`);
+      assert.equal(/\bdata-ga-frei\b/.test(skripte[0]), keks === 'granted', `1500 k1.5: ${fall}: data-ga-frei passt nicht zum Cookie`);
+    }
+  }
+}
+
+/** K1.6: Admin-Seiten mit Sitzung ohne Abfrage; ohne Sitzung weiter 302 auf den Login. */
+async function test_1500_k1_6_adminMitSitzung(SITE, lauf, adminKeks) {
+  for (const pfad of CSP_ADMIN_PFADE) {
+    const fall = `${lauf} ${pfad} mit Sitzung, Cookie keins`;
+    const antwort = await k1493RohAbruf(SITE, pfad, adminKeks);
+    assert.equal(antwort.status, 200, `1500 k1.6: ${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+    assert.doesNotMatch(antwort.text, /consent-banner|data-consent/, `1500 k1.6: ${fall}: Einwilligungsabfrage auf einer Admin-Seite`);
+  }
+  const ohne = await k1493RohAbruf(SITE, '/admin/posts', null);
+  assert.equal(ohne.status, 302, `1500 k1.6: ${lauf} /admin/posts ohne Sitzung, Cookie keins ergab ${ohne.status}`);
+  assert.equal(ohne.ort, '/admin/login', `1500 k1.6: ${lauf} /admin/posts ohne Sitzung, Cookie keins leitet auf ${ohne.ort}`);
+}
+
+/** K1.8: abgelehnter Login zeigt das Formular erneut, ohne Abfrage und ohne Session-Cookie. */
+async function test_1500_k1_8_loginFehlversuch(SITE, lauf, mitZugang) {
+  const { port } = new URL(SITE);
+  const meldung = mitZugang ? 'Invalid email or password' : 'Admin access not configured';
+  for (const keks of [null, 'granted']) {
+    const fall = `${lauf} POST /admin/login mit falsch-1500, Cookie ${keks ?? 'keins'}`;
+    const antwort = await fetch(`${SITE}/admin/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { Origin: `http://localhost:${port}`, ...(keks ? { Cookie: k1492Keks(null, keks) } : {}) },
+      body: new URLSearchParams({ email: 'admin@example.com', password: 'falsch-1500' }),
+    });
+    const text = await antwort.text();
+    assert.equal(antwort.status, 200, `1500 k1.8: ${fall} ergab ${antwort.status}`);
+    assert.ok(!antwort.headers.getSetCookie().some((c) => c.startsWith('admin-session=')), `1500 k1.8: ${fall}: setzt ein admin-session-Cookie`);
+    assert.match(text, /<form\b[^>]*method="POST"/i, `1500 k1.8: ${fall}: Formular fehlt`);
+    assert.ok(text.includes(meldung), `1500 k1.8: ${fall}: Meldung "${meldung}" fehlt`);
+    assert.doesNotMatch(text, /consent-banner|<script data-consent|data-ga-id|data-consent-open/, `1500 k1.8: ${fall}: Einwilligungsabfrage im Text`);
+    const kopf = antwort.headers.get('content-security-policy') ?? '';
+    assert.ok(kopf, `1500 k1.8: ${fall}: ohne CSP-Header`);
+    assert.doesNotMatch(kopf, GOOGLE_IM_KOPF, `1500 k1.8: ${fall}: Google im CSP-Header: ${kopf}`);
   }
 }
 
@@ -3097,7 +3252,7 @@ async function urlsUndEinwilligung(PORT) {
 
     // --- K3.4: Widerruf auf jeder übersetzten Seite mit Footer ----------------
     const uebersetzt = {};
-    for (const pfad of ['/', '/blog/rueckbildung-1', '/404', '/about', '/admin/login', '/de/blog/category/rueckbildung-tipps']) {
+    for (const pfad of ['/', '/blog/rueckbildung-1', '/404', '/about', '/de/blog/category/rueckbildung-tipps']) {
       const html = (await holen(pfad)).text;
       uebersetzt[pfad] = html;
       assert.equal((html.match(/<button type="button" data-consent-open/g) ?? []).length, 1, `k3.4: ${pfad} ohne genau einen Footer-Button data-consent-open`);
@@ -3173,6 +3328,11 @@ async function urlsUndEinwilligung(PORT) {
     await test_1515_k1_3_oeffentlich(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_5_loginOhneSchleife(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_6_adminOhneEinwilligung(SITE, 'urlsUndEinwilligung');
+    await test_1500_k1_2_loginOhneEinwilligung(SITE, 'urlsUndEinwilligung');
+    await test_1500_k1_3_loginBenutzbar(SITE, 'urlsUndEinwilligung', true);
+    await test_1500_k1_4_loginVarianten(SITE, 'urlsUndEinwilligung');
+    await test_1500_k1_5_oeffentlichMitAbfrage(SITE, 'urlsUndEinwilligung', true);
+    await test_1500_k1_8_loginFehlversuch(SITE, 'urlsUndEinwilligung', false);
     await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_1_weitereOeffentliche(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_2_oeffentlicheCsp(SITE, 'urlsUndEinwilligung');
@@ -3894,6 +4054,12 @@ async function ohneDaten(PORT) {
     await test_1515_k1_3_oeffentlich(SITE, 'ohneDaten');
     await test_1493_k1_5_loginOhneSchleife(SITE, 'ohneDaten');
     await test_1493_k1_6_adminOhneEinwilligung(SITE, 'ohneDaten', keks);
+    await test_1500_k1_2_loginOhneEinwilligung(SITE, 'ohneDaten');
+    await test_1500_k1_3_loginBenutzbar(SITE, 'ohneDaten', false);
+    await test_1500_k1_4_loginVarianten(SITE, 'ohneDaten');
+    await test_1500_k1_5_oeffentlichMitAbfrage(SITE, 'ohneDaten', false);
+    await test_1500_k1_6_adminMitSitzung(SITE, 'ohneDaten', keks);
+    await test_1500_k1_8_loginFehlversuch(SITE, 'ohneDaten', true);
     await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'ohneDaten', keks);
     await test_1493_k2_1_weitereOeffentliche(SITE, 'ohneDaten', keks);
     await test_1493_k2_2_oeffentlicheCsp(SITE, 'ohneDaten', keks);

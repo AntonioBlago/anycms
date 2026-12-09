@@ -48,6 +48,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deploy and redeploy.
 
 ### Changed
+- No consent prompt on admin pages (2026-12-09, #1500): `/admin` and `/admin/…`, so also
+  `/admin/login`, no longer show the consent banner, and the login page's footer no longer has the
+  "Cookie settings" button (nor its separator). `BaseLayout` decides with the same rule
+  `istAdminPfad` (`src/lib/csp.ts`) that guards the session and the Google release, and tells
+  `Footer` through the new prop `einwilligung`. Public pages ask exactly as before, including
+  `/administrator-faq`, `/admins` and other paths that only start with "admin". The Google block
+  under `/admin` stays: no Google host in the CSP, no `data-ga-id`, no `data-ga-frei`. Operators
+  don't need to do anything.
 - Translatable 404 page (2026-12-09, #1496): `/404` and every unknown path render the shared
   component `src/components/common/NotFoundPage.astro` with texts from `getNotFoundTexts` in
   `src/config/i18n.ts`. German and English are built in (German with "Sie"), the language comes
