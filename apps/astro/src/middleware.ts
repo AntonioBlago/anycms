@@ -5,10 +5,12 @@ import {
   ADMIN_UMLEITUNG_CSP,
   CONSENT_KEKS,
   GA_FREI_LOCAL,
+  cacheKopfKeinSpeicher,
   cacheKopfPrivat,
   einwilligungsabhaengig,
   gaFreigabe,
   istAdminPfad,
+  istApiPfad,
   istLoginAusnahme,
   richtlinieMitFreigabe,
   richtlinieMitRahmen,
@@ -33,6 +35,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // istAdminPfad (csp.ts) decodes and normalizes it itself and is fail-closed:
   // admin when the raw path, any decoding stage or the resolved result is.
   const pfad = url.pathname;
+  // Card 1495 K3.2: admin and API responses are never stored by any cache,
+  // including the login page, the redirect to it and responses without a CSP
+  // (JSON). One rule each in csp.ts, no own path check here.
+  const keinSpeicher = istAdminPfad(pfad) || istApiPfad(pfad);
 
   // Admin route by path segment (/admin or /admin/…, any case), except the
   // login page, and that only when the raw path is exactly /admin/login.
@@ -45,7 +51,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
       const umleitung = context.redirect('/admin/login');
       // Card 1493, round 2: the redirect itself may not be framed either.
       umleitung.headers.set('content-security-policy', ADMIN_UMLEITUNG_CSP);
-      return umleitung;
+      // Card 1495 K3.2: and no cache may store it.
+      return ohneSpeicher(umleitung);
     }
   }
 
@@ -59,7 +66,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // Continue with the request
   const antwort = await next();
   const kopf = antwort.headers.get('content-security-policy');
-  if (!kopf) return antwort;
+  if (!kopf) return keinSpeicher ? ohneSpeicher(antwort) : antwort;
   // Card 1492 K3: exactly one frame-ancestors ('none' under /admin).
   const rahmen = richtlinieMitRahmen(kopf, pfad);
   antwort.headers.set('content-security-policy', frei ? richtlinieMitFreigabe(rahmen) : rahmen);
@@ -71,5 +78,24 @@ export const onRequest = defineMiddleware(async (context, next) => {
     antwort.headers.set('cache-control', cache.cacheControl);
     antwort.headers.set('vary', cache.vary);
   }
-  return antwort;
+  // Card 1495 K3.2: after cacheKopfPrivat, so Vary: Cookie stays and only
+  // Cache-Control is replaced by private, no-store.
+  return keinSpeicher ? ohneSpeicher(antwort) : antwort;
 });
+
+/**
+ * Card 1495 K3.2: sets Cache-Control: private, no-store. Response headers can
+ * be immutable (Response.redirect, some endpoint responses); then the response
+ * is copied with the same body, status and headers.
+ */
+function ohneSpeicher(antwort: Response): Response {
+  const wert = cacheKopfKeinSpeicher(antwort.headers.get('cache-control'));
+  try {
+    antwort.headers.set('cache-control', wert);
+    return antwort;
+  } catch {
+    const kopie = new Response(antwort.body, antwort);
+    kopie.headers.set('cache-control', wert);
+    return kopie;
+  }
+}

@@ -1091,7 +1091,7 @@ const CSP_ADMIN_PFADE = ['/admin', '/admin/posts', '/admin/new', '/admin/images'
 const HASH_QUELLE = /^'sha(256|384|512)-[A-Za-z0-9+/]+={0,2}'$/;
 const GOOGLE_IM_KOPF = /google|gstatic|doubleclick|G-[A-Z0-9]{4,}/i;
 /** K2.1: Hosts der Freigabe (Googles CSP-Leitfaden für den Google-Tag), unabhängig von src/lib/csp.ts notiert. */
-const GOOGLE_SKRIPT = ['https://*.googletagmanager.com'];
+const GOOGLE_SKRIPT = ['https://www.googletagmanager.com'];
 const GOOGLE_VERBINDUNG = ['https://www.googletagmanager.com', 'https://*.google-analytics.com', 'https://*.google.com'];
 
 /** CSP-Hashquelle (mit Anführungszeichen) eines Skript-Textes, wie der Browser sie bildet. */
@@ -1563,7 +1563,7 @@ async function test_k1_5_cacheGegenprobe(SITE) {
 /**
  * K1.6: /gibt-es-nicht folgt derselben Regel (mit CSP wie K1.2 bzw. K1.3,
  * ohne CSP unverändert), die Weiterleitung von /admin/posts ohne Sitzung
- * bleibt unverändert.
+ * sendet private, no-store (#1495 K3.6) und hängt nicht vom Cookie ab.
  */
 async function test_k1_6_cacheUnbekannterPfad(SITE, lauf, abhaengig) {
   const antworten = [];
@@ -1581,7 +1581,7 @@ async function test_k1_6_cacheUnbekannterPfad(SITE, lauf, abhaengig) {
     const antwort = await k1492Abruf(SITE, '/admin/posts', k1492Keks(null, keks));
     assert.equal(antwort.status, 302, `k1.6: ${lauf} /admin/posts ohne Sitzung ergab ${antwort.status}`);
     assert.equal(antwort.headers.get('location'), '/admin/login', `k1.6: ${lauf} /admin/posts leitet auf ${antwort.headers.get('location')}`);
-    assert.deepEqual(cacheUnabhaengigBefunde(antwort), [], `k1.6: ${lauf} Weiterleitung /admin/posts, Cookie ${keks ?? 'keins'}`);
+    assert.deepEqual(keinSpeicherBefunde(antwort), [], `k1.6: ${lauf} Weiterleitung /admin/posts, Cookie ${keks ?? 'keins'} (private, no-store seit #1495)`);
     weiter.push(antwort);
   }
   assert.deepEqual(cacheKoepfe(weiter[1]), cacheKoepfe(weiter[0]), `k1.6: ${lauf} Weiterleitung /admin/posts hängt vom Cookie ab`);
@@ -2404,6 +2404,343 @@ async function buildWarnung() {
   }
 }
 
+// --- Karte 1495: /page/[page] serverseitig, script-src nur www, no-store unter /admin und /api ---
+
+/** K1.3: Seitenzahlen, die im Lauf seitenLauf1495 (16 Beiträge, zwei Seiten) 404 ergeben. */
+const K1495_SEITEN_404 = ['/page/0', '/page/1', '/page/-1', '/page/02', '/page/2.5', '/page/abc', '/page/3'];
+
+/** K1.2: /blog verlinkt Seite 2, Seite 2 zeigt den 16. Beitrag, nicht den ersten, und keine Seite 3. */
+async function test_1495_k1_2_seiteZwei(SITE) {
+  const blog = await fetch(`${SITE}/blog`, { redirect: 'manual' });
+  assert.equal(blog.status, 200, `1495 k1.2: /blog ergab ${blog.status}`);
+  assert.match(await blog.text(), /href="\/page\/2"/, '1495 k1.2: /blog verlinkt nicht auf /page/2');
+  const antwort = await fetch(`${SITE}/page/2`, { redirect: 'manual' });
+  const html = await antwort.text();
+  assert.equal(antwort.status, 200, `1495 k1.2: /page/2 ergab ${antwort.status}`);
+  assert.ok(html.includes('Seitentest 01'), '1495 k1.2: /page/2 zeigt „Seitentest 01“ nicht (Laufzeit-Beiträge fehlen)');
+  assert.ok(!html.includes('Seitentest 16'), '1495 k1.2: /page/2 zeigt „Seitentest 16“ (Beiträge von Seite 1)');
+  assert.match(html, /href="\/blog"/, '1495 k1.2: /page/2 ohne Link zurück auf /blog');
+  assert.doesNotMatch(html, /href="\/page\/3"/, '1495 k1.2: /page/2 verlinkt eine Seite 3, die es nicht gibt');
+}
+
+/** K1.3: nicht kanonische oder fehlende Seitenzahlen antworten 404, nie 200, nie 5xx, nie leere Liste. */
+async function test_1495_k1_3_seitenGrenzen(SITE, lauf, pfade) {
+  for (const pfad of pfade) {
+    const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual' });
+    const text = await antwort.text();
+    const fall = `1495 k1.3: ${lauf} ${pfad}`;
+    assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status}, erwartet 404`);
+    assert.ok(!text.includes('No posts on this page.'), `${fall}: leere Liste statt 404-Seite`);
+    assert.ok(!/\bNaN\b/.test(text), `${fall}: NaN im Text`);
+  }
+}
+
+/** K1.4: /page/2 trägt bei jedem Cookie-Stand genau eine erzwingende CSP mit frame-ancestors 'self'. */
+async function test_1495_k1_4_seiteCsp(SITE) {
+  for (const keks of K1492_KEKSE) {
+    const fall = `1495 k1.4: /page/2, Cookie ${keks ?? 'keins'}`;
+    const antwort = await k1492Abruf(SITE, '/page/2', k1492Keks(null, keks));
+    assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+    const kopf = cspKopf(antwort, fall);
+    assert.deepEqual(pruefeFrameAncestors(kopf), [], `${fall}: ${kopf}`);
+    assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: keks === 'granted' }), [], `${fall}: ${kopf}`);
+  }
+}
+
+/**
+ * K1.5: mit Mess-ID hängt /page/2 vom Cookie ab (private, Vary: Cookie, kein
+ * no-store, kein max-age=0); ohne Mess-ID ist die 404 von /page/2 cachebar und
+ * mit und ohne granted gleich.
+ */
+async function test_1495_k1_5_seiteCache(SITE, lauf, abhaengig) {
+  const antworten = [];
+  for (const keks of K1492_KEKSE) {
+    const fall = `1495 k1.5: ${lauf} /page/2, Cookie ${keks ?? 'keins'}`;
+    const antwort = await k1492Abruf(SITE, '/page/2', k1492Keks(null, keks));
+    if (abhaengig) {
+      assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+      assert.deepEqual(cacheAbhaengigBefunde(antwort), [], fall);
+      const cc = kopfEintraege(antwort.headers.get('cache-control'));
+      assert.ok(!cc.includes('no-store') && !cc.includes('max-age=0'), `${fall}: Cache-Control ${cc.join(', ')}`);
+    } else {
+      assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status}`);
+      assert.deepEqual(cacheUnabhaengigBefunde(antwort), [], fall);
+    }
+    antworten.push(antwort);
+  }
+  if (!abhaengig) assert.deepEqual(cacheKoepfe(antworten[1]), cacheKoepfe(antworten[0]), `1495 k1.5: ${lauf} /page/2: Cache-Header hängen vom Cookie ab`);
+}
+
+/** K1.6: data-ga-frei auf /page/2 nur mit granted; mit denied lädt das Skript kein gtag.js. */
+async function test_1495_k1_6_seiteEinwilligung(SITE) {
+  for (const keks of K1492_KEKSE) {
+    const fall = `1495 k1.6: /page/2, Cookie ${keks ?? 'keins'}`;
+    const antwort = await fetch(`${SITE}/page/2`, { redirect: 'manual', headers: keks ? { Cookie: `anycms-consent=${keks}` } : {} });
+    assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+    const html = await antwort.text();
+    const tag = html.match(/<script data-consent\b[^>]*>/)?.[0];
+    assert.ok(tag, `${fall}: kein <script data-consent>`);
+    assert.match(tag, /\sdata-ga-id="G-E2ETEST"/, `${fall}: Skript-Tag ohne data-ga-id="G-E2ETEST": ${tag}`);
+    assert.equal(/\sdata-ga-frei\b/.test(tag), keks === 'granted', `${fall}: data-ga-frei passt nicht zur Einwilligung: ${tag}`);
+    if (keks === 'denied') {
+      const s = seiteImBrowser(html, new Map([['anycms-consent', 'denied']]), new Map(), { pfad: '/page/2' });
+      assert.equal(s.eingefuegt.length, 0, `${fall}: gtag.js trotz Ablehnung eingefügt`);
+    }
+  }
+}
+
+/**
+ * K1.7: Banner, Theme und Einwilligung sind auf /page/2 bedienbar; jedes
+ * Inline-Skript passt zu den Hashes der CSP aus der Middleware.
+ */
+async function test_1495_k1_7_bannerBedienung(SITE) {
+  const antwort = await fetch(`${SITE}/page/2`, { redirect: 'manual' });
+  assert.equal(antwort.status, 200, `1495 k1.7: /page/2 ergab ${antwort.status}`);
+  const kopf = cspKopf(antwort, '1495 k1.7 /page/2');
+  const html = await antwort.text();
+  assert.deepEqual(inlineSkripteGedeckt(html, kopf, SITE), [], '1495 k1.7: /page/2 Inline-Skripte ohne passenden Hash');
+  const s = seiteImBrowser(html, new Map(), new Map(), { pfad: '/page/2' });
+  assert.equal(s.banner.hidden, false, '1495 k1.7: /page/2 zeigt ohne gespeicherte Wahl keinen Banner');
+  oeffentlicheBedienung(html, '/page/2');
+  pruefeThemeVorRender(html, '/page/2');
+  await pruefeFreigabeAblauf(SITE, '/page/2');
+}
+
+/** K1.8: /page/2 ist eine eigene, indexierbare Seite: eine Canonical auf /page/2, kein noindex, ein <h1>. */
+async function test_1495_k1_8_seiteZweiKopf(SITE) {
+  const antwort = await fetch(`${SITE}/page/2`, { redirect: 'manual' });
+  assert.equal(antwort.status, 200, `1495 k1.8: /page/2 ergab ${antwort.status}`);
+  const html = await antwort.text();
+  const canonicals = [...html.matchAll(/<link\b[^>]*\brel="canonical"[^>]*>/g)].map((m) => m[0].match(/\bhref="([^"]+)"/)?.[1]);
+  assert.equal(canonicals.length, 1, `1495 k1.8: /page/2 hat ${canonicals.length} Canonicals`);
+  assert.equal(new URL(canonicals[0]).pathname, '/page/2', `1495 k1.8: Canonical von /page/2 ist ${canonicals[0]}`);
+  for (const m of html.matchAll(/<meta\b[^>]*\bname="robots"[^>]*>/gi)) {
+    assert.doesNotMatch(m[0], /noindex/i, `1495 k1.8: /page/2 trägt noindex: ${m[0]}`);
+  }
+  assert.equal((html.match(/<h1\b/gi) ?? []).length, 1, '1495 k1.8: /page/2 hat nicht genau ein <h1>');
+}
+
+/**
+ * K2.2 Selbsttest: die Freigabe-Richtlinie besteht mit genau
+ * https://www.googletagmanager.com; die Wildcard *.googletagmanager.com in
+ * script-src oder script-src-elem (zusätzlich oder statt www) fällt auf.
+ */
+function selbsttest_1495_k2_2_keinWildcard() {
+  assert.deepEqual(GOOGLE_SKRIPT, ['https://www.googletagmanager.com'], `1495 k2.2: GOOGLE_SKRIPT ist ${JSON.stringify(GOOGLE_SKRIPT)}`);
+  const hash = hashQuelle('console.log(1)');
+  const wild = 'https://*.googletagmanager.com';
+  const www = 'https://www.googletagmanager.com';
+  const frei = strengeTestRichtlinie()
+    .replace(`script-src 'self' ${hash}`, `script-src 'self' ${hash} ${www}`)
+    .replace("connect-src 'self'", `connect-src 'self' ${GOOGLE_VERBINDUNG.join(' ')}`);
+  assert.deepEqual(pruefeRichtlinie(frei, { freigabe: true }), [], `1495 k2.2: Selbsttest meldet die Freigabe mit www: ${pruefeRichtlinie(frei, { freigabe: true })}`);
+  const mitElem = `${frei}; script-src-elem 'self' ${hash} ${www}`;
+  assert.deepEqual(pruefeRichtlinie(mitElem, { freigabe: true }), [], '1495 k2.2: Selbsttest meldet script-src-elem mit www');
+  for (const [fall, kopf] of [
+    ['script-src mit Wildcard zusätzlich', frei.replace(`${hash} ${www}`, `${hash} ${www} ${wild}`)],
+    ['script-src mit Wildcard statt www', frei.replace(`${hash} ${www}`, `${hash} ${wild}`)],
+    ['script-src-elem mit Wildcard zusätzlich', `${frei}; script-src-elem 'self' ${hash} ${www} ${wild}`],
+    ['script-src-elem mit Wildcard statt www', `${frei}; script-src-elem 'self' ${hash} ${wild}`],
+  ]) {
+    assert.ok(pruefeRichtlinie(kopf, { freigabe: true }).length > 0, `1495 k2.2: Selbsttest meldet ${fall} nicht`);
+  }
+}
+
+/**
+ * K2.3: die Adresse, von der EINWILLIGUNG_SKRIPT gtag.js lädt, liegt in
+ * GOOGLE_SKRIPT_HOSTS (beides aus csp.ts gelesen); mit granted fügt / genau ein
+ * gtag.js aus einem Host von script-src ein, ohne Einwilligung nennt der Header
+ * keinen Google-Host.
+ */
+async function test_1495_k2_3_gtagImErlaubtenHost(SITE) {
+  const { skript, hosts } = JSON.parse(tsAufruf(`import { EINWILLIGUNG_SKRIPT, GOOGLE_SKRIPT_HOSTS } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify({ skript: EINWILLIGUNG_SKRIPT, hosts: GOOGLE_SKRIPT_HOSTS }));`));
+  assert.deepEqual(hosts, GOOGLE_SKRIPT, `1495 k2.3: GOOGLE_SKRIPT_HOSTS ist ${JSON.stringify(hosts)}`);
+  assert.ok(!hosts.some((h) => h.includes('*')), `1495 k2.3: GOOGLE_SKRIPT_HOSTS mit Wildcard: ${hosts}`);
+  const adressen = [...skript.matchAll(/\.src\s*=\s*'([^']+)'/g)].map((m) => m[1]);
+  assert.equal(adressen.length, 1, `1495 k2.3: EINWILLIGUNG_SKRIPT setzt ${adressen.length} Skriptadressen`);
+  assert.ok(hosts.includes(new URL(adressen[0]).origin), `1495 k2.3: gtag.js von ${adressen[0]} liegt nicht in GOOGLE_SKRIPT_HOSTS`);
+
+  const frei = await fetch(`${SITE}/`, { redirect: 'manual', headers: { Cookie: 'anycms-consent=granted' } });
+  const kopf = cspKopf(frei, '1495 k2.3 / granted');
+  const html = await frei.text();
+  const s = seiteImBrowser(html, new Map([['anycms-consent', 'granted']]), new Map(), { pfad: '/' });
+  assert.equal(s.eingefuegt.length, 1, '1495 k2.3: / mit granted fügt nicht genau ein gtag.js ein');
+  const { direktiven } = richtlinie(kopf);
+  for (const name of ['script-src', 'script-src-elem']) {
+    const quellen = direktiven.get(name);
+    if (quellen) assert.ok(quellen.includes(new URL(s.eingefuegt[0].src).origin), `1495 k2.3: ${name} erlaubt ${s.eingefuegt[0].src} nicht: ${kopf}`);
+  }
+  for (const keks of [null, 'denied']) {
+    const antwort = await k1492Abruf(SITE, '/', k1492Keks(null, keks));
+    const streng = cspKopf(antwort, `1495 k2.3 / ${keks ?? 'ohne Cookie'}`);
+    assert.doesNotMatch(streng, GOOGLE_IM_KOPF, `1495 k2.3: / mit Cookie ${keks ?? 'keins'} nennt Google: ${streng}`);
+  }
+}
+
+/** K3.3/K3.4: Befunde für eine Antwort, die kein Cache speichern darf. */
+function keinSpeicherBefunde(antwort) {
+  const befunde = [];
+  const roh = antwort.headers.get('cache-control');
+  const cc = kopfEintraege(roh);
+  if (!cc.includes('private')) befunde.push(`Cache-Control ohne private: ${roh}`);
+  if (!cc.includes('no-store')) befunde.push(`Cache-Control ohne no-store: ${roh}`);
+  if (cc.includes('public') || cc.some((a) => a.startsWith('s-maxage'))) befunde.push(`Cache-Control mit public oder s-maxage: ${roh}`);
+  if (cc.some((a) => /^max-age=/.test(a) && Number(a.slice(8)) > 0)) befunde.push(`Cache-Control mit max-age > 0: ${roh}`);
+  return befunde;
+}
+
+/** K3.1: istApiPfad und cacheKopfKeinSpeicher aus csp.ts (Kindprozess). */
+async function test_1495_k3_1_regeln() {
+  const wahr = ['/api', '/api/x', '/API/x', '/%61pi/x', '//api/x', '/x/..%2fapi/y'];
+  const falsch = ['/apis', '/api-doku', '/rapid/api', '/'];
+  const cache = [null, 'max-age=3600', 'public, s-maxage=600, immutable', 'private, no-store'];
+  const ergebnis = JSON.parse(tsAufruf(`import { istApiPfad, cacheKopfKeinSpeicher } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify({ api: ${JSON.stringify([...wahr, ...falsch])}.map((p) => istApiPfad(p)), cache: ${JSON.stringify(cache)}.map((c) => cacheKopfKeinSpeicher(c)) }));`));
+  for (const [i, pfad] of [...wahr, ...falsch].entries()) {
+    assert.equal(ergebnis.api[i], wahr.includes(pfad), `1495 k3.1: istApiPfad(${pfad}) ist ${ergebnis.api[i]}`);
+  }
+  for (const [i, eingabe] of cache.entries()) {
+    assert.equal(ergebnis.cache[i], 'private, no-store', `1495 k3.1: cacheKopfKeinSpeicher(${JSON.stringify(eingabe)}) ist ${ergebnis.cache[i]}`);
+  }
+  // Eine Stufenlogik für Admin und API, nicht kopiert.
+  const quelle = await readFile(path.resolve('src/lib/csp.ts'), 'utf8');
+  assert.equal((quelle.match(/stufen\.some\(/g) ?? []).length, 1, '1495 k3.1: die Stufenlogik steht in csp.ts nicht genau einmal');
+  assert.match(quelle, /export function istAdminPfad\(pfad: string\): boolean/, '1495 k3.1: Signatur von istAdminPfad geändert');
+}
+
+/**
+ * K3.3: Admin-Antworten (Login, Weiterleitung ohne Sitzung, Seiten mit
+ * Sitzung, Editor, zuletzt Logout) senden private, no-store. Mit `adminKeks`
+ * endet der Test mit GET /admin/logout; danach ist die Sitzung ungültig.
+ */
+async function test_1495_k3_3_adminKeinSpeicher(SITE, lauf, adminKeks = null) {
+  for (const keks of [null, 'granted']) {
+    const login = await k1492Abruf(SITE, '/admin/login', k1492Keks(null, keks));
+    const fall = `1495 k3.3: ${lauf} /admin/login, Cookie ${keks ?? 'keins'}`;
+    assert.equal(login.status, 200, `${fall} ergab ${login.status}`);
+    assert.deepEqual(keinSpeicherBefunde(login), [], fall);
+    for (const pfad of ['/admin', '/admin/posts', '/ADMIN', '/%61dmin/posts']) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      const weiter = `1495 k3.3: ${lauf} ${pfad} ohne Sitzung, Cookie ${keks ?? 'keins'}`;
+      assert.equal(antwort.status, 302, `${weiter} ergab ${antwort.status}`);
+      assert.equal(antwort.headers.get('location'), '/admin/login', `${weiter} leitet auf ${antwort.headers.get('location')}`);
+      assert.deepEqual(keinSpeicherBefunde(antwort), [], weiter);
+    }
+  }
+  if (!adminKeks) return;
+  for (const pfad of ['/admin', '/admin/posts', '/admin/new', '/admin/settings', '/admin/edit/gibt-es-nicht', '/admin/logout']) {
+    const antwort = await k1492Abruf(SITE, pfad, adminKeks);
+    const fall = `1495 k3.3: ${lauf} ${pfad} mit Sitzung`;
+    if (['/admin/edit/gibt-es-nicht', '/admin/logout'].includes(pfad)) assert.ok(antwort.status < 500, `${fall} ergab ${antwort.status}`);
+    else assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+    assert.deepEqual(keinSpeicherBefunde(antwort), [], fall);
+  }
+}
+
+/** K3.4: API-Antworten senden private, no-store und kein max-age=3600, mit unverändertem Status. */
+async function test_1495_k3_4_apiKeinSpeicher(SITE, lauf) {
+  const json = { 'Content-Type': 'application/json' };
+  const faelle = [
+    ['GET', '/api/search-index.json', null, 200],
+    ['GET', '/api/visibly/webhook', null, 405],
+    ['POST', '/api/settings', '{"siteName":"x"}', 401],
+    ['POST', '/api/tags', '{"name":"x"}', 401],
+    ['POST', '/api/comments/submit', '{}', 400],
+    ['GET', '/api/gibt-es-nicht', null, 404],
+    ['GET', '/API/search-index.json', null, null],
+    ['GET', '/%61pi/search-index.json', null, null],
+  ];
+  for (const [methode, pfad, body, status] of faelle) {
+    const antwort = await fetch(`${SITE}${pfad}`, { method: methode, redirect: 'manual', headers: body ? json : {}, body: body ?? undefined });
+    const text = await antwort.text();
+    const fall = `1495 k3.4: ${lauf} ${methode} ${pfad}`;
+    if (status) assert.equal(antwort.status, status, `${fall} ergab ${antwort.status}`);
+    else assert.ok(antwort.status < 500, `${fall} ergab ${antwort.status}`);
+    assert.deepEqual(keinSpeicherBefunde(antwort), [], fall);
+    assert.ok(!kopfEintraege(antwort.headers.get('cache-control')).includes('max-age=3600'), `${fall}: max-age=3600`);
+    if (pfad === '/api/search-index.json') assert.ok(Array.isArray(JSON.parse(text)), `${fall}: Körper ist kein JSON-Array`);
+  }
+}
+
+/**
+ * K3.5: öffentliche Antworten bekommen kein no-store. `pfade` ohne Cookie und
+ * mit granted; `/apis` und `/api-doku` sind 404-Seiten und folgen der Regel
+ * für abhängige Seiten. Mit `dateien` zusätzlich Sitemap (max-age=3600), RSS,
+ * robots.txt, Favicon und ein /_astro/-Asset: mit und ohne Cookie gleich, ohne private.
+ */
+async function test_1495_k3_5_oeffentlichOhneNoStore(SITE, lauf, pfade, { dateien = false } = {}) {
+  for (const pfad of pfade) {
+    for (const keks of [null, 'granted']) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      const fall = `1495 k3.5: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'} (Status ${antwort.status})`;
+      assert.ok(!kopfEintraege(antwort.headers.get('cache-control')).includes('no-store'), `${fall}: no-store auf einer öffentlichen Seite`);
+      if (['/apis', '/api-doku'].includes(pfad)) {
+        assert.equal(antwort.status, 404, `${fall}: erwartet 404`);
+        assert.deepEqual(cacheAbhaengigBefunde(antwort), [], fall);
+      }
+    }
+  }
+  if (!dateien) return;
+  const start = await (await fetch(`${SITE}/`)).text();
+  const asset = start.match(/\s(?:src|href)="(\/_astro\/[^"]+)"/)?.[1];
+  assert.ok(asset, '1495 k3.5: / bindet kein /_astro/-Asset ein');
+  for (const pfad of ['/sitemap.xml', '/rss.xml', '/robots.txt', '/favicon.svg', asset]) {
+    const ohne = await k1492Abruf(SITE, pfad, null);
+    const mit = await k1492Abruf(SITE, pfad, 'anycms-consent=granted');
+    const fall = `1495 k3.5: ${lauf} ${pfad}`;
+    assert.equal(ohne.status, 200, `${fall} ergab ${ohne.status}`);
+    for (const antwort of [ohne, mit]) {
+      const cc = kopfEintraege(antwort.headers.get('cache-control'));
+      assert.ok(!cc.includes('private') && !cc.includes('no-store'), `${fall}: Cache-Control ${cc.join(', ')}`);
+    }
+    assert.deepEqual(cacheKoepfe(mit), cacheKoepfe(ohne), `${fall}: Cache-Header hängen vom Cookie ab`);
+    if (pfad === '/sitemap.xml') assert.ok(kopfEintraege(ohne.headers.get('cache-control')).includes('max-age=3600'), `${fall} ohne max-age=3600`);
+  }
+}
+
+/**
+ * Karte 1495: eigener Lauf mit 16 Beiträgen (zwei Listen-Seiten) und Mess-ID,
+ * damit Zählungen und Sitemap der übrigen Läufe gleich bleiben.
+ * „Seitentest 16“ ist der neueste, „Seitentest 01“ der älteste Beitrag.
+ */
+async function seitenLauf1495(PORT) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  let postsDir;
+  let server;
+  try {
+    postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-seiten-'));
+    for (let i = 1; i <= 16; i++) {
+      const nr = String(i).padStart(2, '0');
+      await writeFile(path.join(postsDir, `seitentest-${nr}.mdx`), [
+        '---', `title: "Seitentest ${nr}"`, 'description: "Beitrag für die zweite Listen-Seite"',
+        `publishDate: 2026-11-${nr}T00:00:00.000Z`, 'author: "admin"', 'category: "Test"', 'tags: []',
+        'featured: false', 'draft: false', '---', '', 'Text.', '',
+      ].join('\n'));
+    }
+    server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir,
+             PUBLIC_GA_MEASUREMENT_ID: 'G-E2ETEST', ARTICLE_STORE: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stderr.on('data', (d) => process.stderr.write(`[astro seiten] ${d}`));
+    assert.ok(await warteAuf(`${SITE}/health`), 'Astro-Server (seitenLauf1495) ist nicht hochgekommen');
+
+    await test_1495_k1_2_seiteZwei(SITE);
+    await test_1495_k1_3_seitenGrenzen(SITE, 'seitenLauf1495', K1495_SEITEN_404);
+    await test_1495_k1_4_seiteCsp(SITE);
+    await test_1495_k1_5_seiteCache(SITE, 'seitenLauf1495', true);
+    await test_1495_k1_6_seiteEinwilligung(SITE);
+    await test_1495_k1_7_bannerBedienung(SITE);
+    await test_1495_k1_8_seiteZweiKopf(SITE);
+    await test_1495_k3_5_oeffentlichOhneNoStore(SITE, 'seitenLauf1495', ['/page/2']);
+    console.log('E2E Seitenlauf 1495 bestanden: /page/2 serverseitig mit Laufzeit-Beiträgen, 404 für nicht kanonische Seitenzahlen, CSP mit frame-ancestors, Cache und Einwilligung wie /blog, Banner bedienbar, Canonical /page/2, kein no-store');
+  } finally {
+    server?.kill();
+    if (postsDir) await rm(postsDir, { recursive: true, force: true });
+  }
+}
+
 /**
  * K2 bis K4 und K1 an Beiträgen mit Umlauten: eine Slug-Schreibweise (ä->ae
  * usw.) in Links, Routen, Sitemap und JSON-LD, 301 von früheren
@@ -2664,7 +3001,7 @@ async function urlsUndEinwilligung(PORT) {
 
     // --- Karte 1492: Cache-Header und frame-ancestors (Mess-ID G-E2ETEST) ------
     await test_k1_2_cacheAbhaengig(SITE);
-    await test_k1_3_cacheUnabhaengig(SITE, 'urlsUndEinwilligung', [...K1492_OHNE_TEXTE, '/admin/login']);
+    await test_k1_3_cacheUnabhaengig(SITE, 'urlsUndEinwilligung', [...K1492_OHNE_TEXTE]);
     test_k1_4_cacheKopfPrivat();
     await test_k1_5_cacheGegenprobe(SITE);
     await test_k1_6_cacheUnbekannterPfad(SITE, 'urlsUndEinwilligung', true);
@@ -2688,6 +3025,16 @@ async function urlsUndEinwilligung(PORT) {
     await test_1493_k2_4_oeffentlicherCache(SITE, 'urlsUndEinwilligung', true);
     await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'urlsUndEinwilligung', true);
     await test_1493_k2_6_einwilligungBedienbar(SITE);
+
+    // --- Karte 1495: /page/2 bei nur einer Seite, script-src nur www, no-store unter /admin und /api ---
+    await test_1495_k1_3_seitenGrenzen(SITE, 'urlsUndEinwilligung', ['/page/2']);
+    selbsttest_1495_k2_2_keinWildcard();
+    await test_1495_k2_3_gtagImErlaubtenHost(SITE);
+    await test_1495_k3_1_regeln();
+    await test_1495_k3_3_adminKeinSpeicher(SITE, 'urlsUndEinwilligung');
+    await test_1495_k3_4_apiKeinSpeicher(SITE, 'urlsUndEinwilligung');
+    await test_1495_k3_5_oeffentlichOhneNoStore(SITE, 'urlsUndEinwilligung',
+      [...K1492_ABHAENGIG, '/administrator-faq', '/apis', '/api-doku'], { dateien: true });
 
     // --- Karte 1408: Schriften vom eigenen Server (Startseite, Beitrag, Kategorie) ---
     const startHtml = (await holen('/')).text;
@@ -3376,8 +3723,7 @@ async function ohneDaten(PORT) {
     // Karte 1430, Meilenstein 3: Admin-Seiten mit Sitzung, auch mit Cookie granted.
     await pruefeAdminMeilenstein3(SITE, keks, 'obrien');
     // Karte 1492: ohne Mess-ID hängt keine Seite vom Cookie ab; frame-ancestors.
-    await test_k1_3_cacheUnabhaengig(SITE, 'ohneDaten', [...K1492_ABHAENGIG, ...K1492_OHNE_TEXTE, '/admin/login']);
-    await test_k1_3_cacheUnabhaengig(SITE, 'ohneDaten', ['/admin'], keks);
+    await test_k1_3_cacheUnabhaengig(SITE, 'ohneDaten', [...K1492_ABHAENGIG, ...K1492_OHNE_TEXTE]);
     await test_k1_6_cacheUnbekannterPfad(SITE, 'ohneDaten', false);
     await test_k3_1_frameAncestors(SITE, 'ohneDaten');
     await test_k3_2_frameAncestorsAdmin(SITE, 'ohneDaten', keks);
@@ -3403,6 +3749,12 @@ async function ohneDaten(PORT) {
     assert.equal(await readFile(quelle, 'utf8'), platzhalter, 'POST /api/settings hat src/data/site-config.ts überschrieben');
     const gespeichert = JSON.parse(await readFile(path.join(ordner, 'public/data/settings/site-config.json'), 'utf8'));
     assert.equal(gespeichert.title, 'Gespeichert', 'Einstellungen landen nicht in site-config.json');
+    // Karte 1495: /page/2 ohne Beiträge 404 und cachebar; no-store unter /admin
+    // und /api. K3.3 endet mit GET /admin/logout, deshalb am Laufende.
+    await test_1495_k1_3_seitenGrenzen(SITE, 'ohneDaten', ['/page/2']);
+    await test_1495_k1_5_seiteCache(SITE, 'ohneDaten', false);
+    await test_1495_k3_4_apiKeinSpeicher(SITE, 'ohneDaten');
+    await test_1495_k3_3_adminKeinSpeicher(SITE, 'ohneDaten', keks);
 
     assert.doesNotMatch(log, /Cannot read properties of undefined/, `Server-Log: ${log}`);
     console.log('E2E ohne Daten bestanden: Startseite und /blog 200 trotz unvollständiger site-config.json, Canonical und robots.txt aus SITE_URL, Speichern lässt site-config.ts unverändert');
@@ -3517,5 +3869,6 @@ await lauf('github', 4397, 'true');
 await lauf('files', 4393, 'false');
 await ohneDaten(4395);
 await urlsUndEinwilligung(4391);
+await seitenLauf1495(4387);
 await hinterProxy(4389);
 await buildWarnung();

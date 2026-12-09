@@ -237,12 +237,20 @@ export const CSP_KONFIGURATION = {
 };
 
 /**
- * Card 1430: hosts the Google tag (gtag.js, GA4) needs, after Google's CSP
- * guide for the Google tag. Only in a response whose request carries consent
- * (gaFreigabe). `img-src` stays unset (unrestricted, so post images keep
- * loading); setting it here would restrict every image to these hosts.
+ * Card 1430: hosts the Google tag (gtag.js, GA4) needs. Only in a response
+ * whose request carries consent (gaFreigabe). `img-src` stays unset
+ * (unrestricted, so post images keep loading); setting it here would restrict
+ * every image to these hosts.
+ * Card 1495 K2.1: narrowed to exactly the host from Google's CSP guide,
+ * https://developers.google.com/tag-platform/security/guides/csp, table
+ * "Google Analytics without any Ads features" (retrieved 2026-12-08, per boss
+ * decision on card 1492, addendum R2):
+ *   script-src-elem: https://www.googletagmanager.com
+ * The table only names script-src-elem; script-src gets the same list, per
+ * point 2 of card 1495. EINWILLIGUNG_SKRIPT loads gtag.js from exactly this
+ * origin.
  */
-export const GOOGLE_SKRIPT_HOSTS = ['https://*.googletagmanager.com'];
+export const GOOGLE_SKRIPT_HOSTS = ['https://www.googletagmanager.com'];
 /**
  * Card 1492 K2.1: connect-src hosts, word for word from Google's CSP guide,
  * table "Google Analytics without any Ads features":
@@ -361,6 +369,26 @@ function istAdminSegment(pfad: string): boolean {
   return klein === '/admin' || klein.startsWith('/admin/');
 }
 
+/** /api or below (case-insensitive), not /apis or /api-doku; no decoding (card 1495). */
+function istApiSegment(pfad: string): boolean {
+  const klein = pfad.toLowerCase();
+  return klein === '/api' || klein.startsWith('/api/');
+}
+
+/**
+ * The shared fail-closed stage logic (card 1493, round 2; shared since card
+ * 1495): true when `istSegment` holds on the raw path, on any decoding stage
+ * (as it is or with duplicate slashes and `.` collapsed, before `..` is
+ * resolved) or on the resolved result, and also when the path would still
+ * decode after DEKODIER_RUNDEN rounds.
+ */
+function aufEinerStufe(pfad: string, istSegment: (stufe: string) => boolean): boolean {
+  const { stufen, fertig } = dekodierStufen(pfad);
+  if (!fertig) return true;
+  return stufen.some((stufe) =>
+    istSegment(stufe) || istSegment(segmentPfad(stufe, false)) || istSegment(punkteAufgeloest(stufe)));
+}
+
 /**
  * The one admin rule (card 1493): session check, frame-ancestors 'none',
  * Google lock and cache rule. Fail-closed (round 2, boss decision after the
@@ -373,10 +401,17 @@ function istAdminSegment(pfad: string): boolean {
  * `/admin/edit/..%2f..%2fposts` even though it resolves to /posts.
  */
 export function istAdminPfad(pfad: string): boolean {
-  const { stufen, fertig } = dekodierStufen(pfad);
-  if (!fertig) return true;
-  return stufen.some((stufe) =>
-    istAdminSegment(stufe) || istAdminSegment(segmentPfad(stufe, false)) || istAdminSegment(punkteAufgeloest(stufe)));
+  return aufEinerStufe(pfad, istAdminSegment);
+}
+
+/**
+ * Card 1495 K3.1: the API rule for the no-store cache header, fail-closed like
+ * istAdminPfad and with the same stage logic: `/%61pi/x`, `/API/x`, `//api/x`
+ * and `/x/..%2fapi/y` are API paths, `/apis`, `/api-doku` and `/rapid/api`
+ * are not. Recognizing too much only adds no-store to a 404.
+ */
+export function istApiPfad(pfad: string): boolean {
+  return aufEinerStufe(pfad, istApiSegment);
 }
 
 /**
@@ -437,6 +472,17 @@ export function cacheKopfPrivat(
     cacheControl: anweisungen.join(', '),
     vary: (ohneCookie ? eintraege : [...eintraege, 'Cookie']).join(', '),
   };
+}
+
+/**
+ * Card 1495 K3.1: Cache-Control for admin and API responses. Pure function,
+ * returns exactly `private, no-store` for every input: it replaces `public`,
+ * `max-age=…`, `s-maxage=…`, `immutable` and the rest instead of merging,
+ * because next to no-store no storage directive makes sense. Public pages keep
+ * cacheKopfPrivat, which never adds no-store (card 1492 K1.7, bfcache).
+ */
+export function cacheKopfKeinSpeicher(_cacheControl?: string | null): string {
+  return 'private, no-store';
 }
 
 /**
