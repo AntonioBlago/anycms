@@ -78,6 +78,92 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Astro, security fix for the admin login (2026-12-09,
+  [#27](https://github.com/AntonioBlago/anycms/pull/27)): the session check
+  compared the raw path with `/admin`, so encoded or doubled spellings such as
+  `/%61dmin/posts` or `//admin/posts` could get past the login. The check now
+  decodes and normalizes the path and treats it as admin when the raw path,
+  any decoding step or the resolved result is `/admin` or below, in any case;
+  only `/admin/login` is exempt. Public pages whose name merely starts with
+  "admin" (`/administrator-faq`) are no longer treated as admin. If you run a
+  copy of the Astro starter with the admin enabled, update `src/middleware.ts`
+  and `src/lib/csp.ts` now.
+- Astro, `/page/N` (2026-12-09,
+  [#28](https://github.com/AntonioBlago/anycms/pull/28)):
+  `src/pages/page/[page].astro` is rendered on the server instead of at build
+  time. Articles delivered by the connector arrive at runtime, so the build
+  generated no `/page/2` and the link from the blog index ended in a 404. Only
+  canonical page numbers from 2 to the last page answer `200`; `/page/0`,
+  `/page/1`, `/page/02`, `/page/2.5`, `/page/abc` and pages past the end answer
+  `404`. The page now passes through the middleware, so it carries the same
+  Content Security Policy and cache headers as the other public pages.
+- Astro, cache headers (2026-12-09): responses under `/admin` and `/api` send
+  `Cache-Control: private, no-store`, including the login page and the
+  redirect to it. `/api/search-index.json` is therefore no longer kept in the
+  browser cache for an hour; the search fetches it on every load. Public
+  pages whose HTML or policy depends on the consent cookie send `private` and
+  `Vary: Cookie`, so no shared cache serves one visitor's variant to another.
+  Every response with a Content Security Policy carries `frame-ancestors`:
+  `'self'` on public pages, `'none'` under `/admin`.
+- Astro, `script-src` (2026-12-09): after consent, `script-src` names only
+  `https://www.googletagmanager.com` for Google Analytics, as Google's CSP guide
+  lists it, instead of the wildcard `https://*.googletagmanager.com`. Measuring
+  still works, because gtag.js is loaded from that host. If your copy adds
+  further Google hosts, check them against `GOOGLE_SKRIPT_HOSTS` in
+  `src/lib/csp.ts`.
+- Astro, Content Security Policy (2026-12-08, card #1430): every HTML page
+  sends a `Content-Security-Policy` header with `script-src 'self'` plus the
+  hashes of the starter's own inline scripts, no `'unsafe-inline'`, no host.
+  Google hosts for gtag.js are added only for requests with the new cookie
+  `anycms-consent=granted` (mirror of the stored choice, 365 days, host-only,
+  `SameSite=Lax`, technically necessary), a measurement id, a page language
+  with consent texts and a path outside `/admin`. Measuring therefore starts
+  with the page view after "Allow statistics"; the page is not reloaded.
+  Without a measurement id the policy never names Google. README: new section
+  "Content Security Policy (Astro)", cookie table extended. Admin: no inline
+  event handlers and no `define:vars` any more (buttons carry `data-action`,
+  one delegated listener per page; author data as an escaped JSON block, post
+  titles URI-encoded in `data-title`), no client-side router; dialogs close
+  with Escape and return focus. CI: Docker smoke test step "CSP-Kopf" (also
+  with the measurement id set only at runtime), hygiene steps "Keine
+  Inline-Handler im Astro-Starter" and "Kein Client-Router im Astro-Starter".
+- Astro, consent and URLs (2026-12-08, card #1382): the consent prompt is
+  shown only in the language of the page (German, English); on pages in other
+  languages, or without a language, there is no prompt and no Google Analytics
+  at all, also after a consent given on a German or English page. Own texts in
+  `translations.json` count only with all five keys and `_ga_{id}`. Every
+  consent signal keeps the advertising signals denied; withdrawing and
+  consenting again on the same page measures again without a second gtag.js;
+  after a withdrawal `gtag()` writes nothing more. `_ga` and every `_ga_*` are
+  deleted for every path prefix and parent domain, also on a first visit
+  without a stored choice. The prompt gets focus only when opened from the
+  footer, closes with Escape, stays within 70 % of the screen height and is
+  hidden in print. New build warning `[anycms-consent]` (integration in
+  `astro.config.mjs`) when a measurement id meets a page language without
+  consent texts; it never stops the build. Slugs: punctuation, `/` and `&`
+  become one hyphen, upper-case spellings answer `301` in one hop, unknown
+  categories and tags `404`, the admin tag list uses the same `slugify`. CI:
+  Docker smoke test checks the `Location` header of `/blog/` and
+  `//evil.com/`, hygiene steps "Eine Slug-Funktion" and "Kein Client-Router im
+  öffentlichen Layout".
+- Security, npm audit (card #1409): cause of the gap between CI and local
+  runs: the Astro starter was never audited in CI (the old step had
+  `if: matrix.app == 'nextjs'`, fixed in PR #19). Versions now in the Astro
+  lockfile: astro 7.4.14, `@astrojs/node` 11.1.15, sharp 0.35.6, vite 8.4.2
+  (major upgrade in #1450). `npm audit --omit=dev --audit-level=high` finds
+  nothing in `apps/astro`, `apps/nextjs` and `packages/ai-automation-connector`,
+  and `.github/audit-allowlist.json` is empty (`{}`), so there is no known
+  exception. The sentence "Still open and only fixable with a major upgrade"
+  in the entry below is outdated since #1450. Breaking change for cloned
+  copies of the Astro starter: astro 5 to 7 and `@astrojs/node` 9 to 11,
+  Node 22.23.4 or newer is required; migration steps in
+  [apps/astro/CHANGELOG.md](apps/astro/CHANGELOG.md). The audit gate now
+  prints a first log line with node and npm version and the count per
+  severity (so CI and local runs can be compared), reports an outdated
+  exception as a `::warning::` annotation, fails closed on empty, broken or
+  contradictory reports and on a malformed allowlist, and has a self-test
+  without network (`node --test .github/scripts/audit-gate.test.mjs`, new CI
+  step "Audit-Gate Selbsttest" in the `connector` job).
 - Security (npm audit, production dependencies): CI audits the Astro starter
   now too. Before, the audit step ran only for Next.js (`if: matrix.app ==
   'nextjs'`), so the Astro lockfile was never checked in CI. One script,
@@ -98,7 +184,10 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
   Inter as woff2 in the subsets latin and latin-ext, SIL Open Font License in
   `public/fonts/OFL.txt`). Before, every page load sent the visitor's IP
   address to Google Fonts before any consent. Same font names, same look; no
-  new dependency. The Next.js and Flask starters never loaded a font CDN.
+  new dependency. The Next.js and Flask starters never loaded a font CDN
+  (card #1408: the end-to-end test now also checks the build output, umlauts
+  in the font files, the preload and foreign CSS targets; CI step "Keine
+  Font-CDN in den Startern").
 - Astro: Google Analytics loads only after consent in a small prompt of its
   own (statistics yes or no, choice in localStorage, "Cookie settings" in the
   footer withdraws and deletes `_ga` and `_ga_<ID>`); without a measurement id

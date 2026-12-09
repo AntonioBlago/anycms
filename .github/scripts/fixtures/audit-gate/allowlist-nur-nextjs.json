@@ -1,0 +1,5 @@
+{
+  "apps/nextjs": {
+    "GHSA-2345-6789-cfgh": "Selbsttest: gilt nur für Next.js"
+  }
+}

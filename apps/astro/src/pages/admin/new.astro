@@ -127,7 +127,7 @@ ${content}`;
             placeholder="Enter title here..."
             class="w-full text-4xl font-bold bg-transparent border-0 outline-none focus:ring-0 placeholder-text-muted/30 px-0 mb-6 resize-none overflow-hidden"
             rows="1"
-            oninput="this.style.height = 'auto'; this.style.height = this.scrollHeight + 'px'"
+            data-autosize="fit"
           ></textarea>
         </div>
         
@@ -141,8 +141,10 @@ ${content}`;
               placeholder="Write your post content here... (Markdown/MDX supported)"
               class="w-full bg-transparent border-0 outline-none font-mono text-sm placeholder-text-muted/30 px-0 resize-none flex-1"
               style="overflow-y: auto;"
-              oninput="window.autoExpandTextarea(this)"
-              ondblclick="window.openImagePicker('content', 'content')"
+              data-autosize="expand"
+              data-dblclick-action="openImagePicker"
+              data-target="content"
+              data-picker-type="content"
             ></textarea>
           </div>
           
@@ -204,7 +206,9 @@ ${content}`;
                 <button
                   id="heroImageButton"
                   type="button"
-                  onclick="window.openImagePicker('heroImage', 'hero')"
+                  data-action="openImagePicker"
+                  data-target="heroImage"
+                  data-picker-type="hero"
                   class="w-full aspect-video border-2 border-dashed border-border/50 rounded-lg hover:border-text transition-colors flex flex-col items-center justify-center bg-background/50">
                   <svg class="w-6 h-6 mb-1 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
@@ -263,7 +267,7 @@ ${content}`;
             <h3 class="font-semibold">SEO Settings</h3>
             <button
               type="button"
-              onclick="analyzeSEO()"
+              data-action="analyzeSEO"
               class="px-3 py-1 bg-text text-background rounded text-xs font-medium hover:opacity-90 transition-opacity"
             >
               Analyze SEO
@@ -425,7 +429,7 @@ ${content}`;
   });
 
   // SEO Analysis
-  window.analyzeSEO = function() {
+  function analyzeSEO() {
     const title = (document.getElementById('seoTitle') as HTMLInputElement)?.value || 
                   (document.getElementById('title') as HTMLTextAreaElement)?.value;
     const description = (document.getElementById('seoDescription') as HTMLTextAreaElement)?.value || 
@@ -492,17 +496,34 @@ ${content}`;
       }
       
       // Display suggestions
-      suggestionsElement.innerHTML = suggestions.map(s => 
+      suggestionsElement.innerHTML = suggestions.map(s =>
         `<div class="flex items-start gap-2">
           <span class="text-yellow-500">•</span>
           <span>${s}</span>
         </div>`
       ).join('');
     }
-  };
+  }
+
+  // Card 1430: no inline handlers (CSP). Delegated listeners for the
+  // data-action buttons and the auto-growing text areas (data-autosize).
+  document.addEventListener('click', (ereignis) => {
+    const ziel = (ereignis.target as Element | null)?.closest<HTMLElement>('[data-action]');
+    if (ziel?.dataset.action === 'analyzeSEO') analyzeSEO();
+  });
+
+  document.addEventListener('input', (ereignis) => {
+    const feld = (ereignis.target as Element | null)?.closest<HTMLTextAreaElement>('textarea[data-autosize]');
+    if (!feld) return;
+    if (feld.dataset.autosize === 'expand') autoExpandTextarea(feld);
+    else {
+      feld.style.height = 'auto';
+      feld.style.height = feld.scrollHeight + 'px';
+    }
+  });
 
   // Auto-expand textarea
-  window.autoExpandTextarea = function(textarea: HTMLTextAreaElement) {
+  function autoExpandTextarea(textarea: HTMLTextAreaElement) {
     // Store scroll position
     const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
     

@@ -5,98 +5,22 @@ import { SITE_CONFIG } from '../../data/site-config';
 import { getCategories, getTags } from '../../lib/data';
 import { getPublishedBlogPosts } from '../../lib/posts';
 import { normalizeTagName, slugify } from '../../lib/utils';
-import type { GetStaticPaths } from 'astro';
 
-// Enable prerendering for this page
-export const prerender = true;
+// ANYCMS PATCH: server-rendered instead of prerendered (card 1495).
+// Articles delivered by the AI Automation Connector arrive at RUNTIME, so at
+// build time there are none and no /page/N was ever generated: the link
+// /page/2 from the blog overview ended in a 404. A prerendered page would also
+// bypass the middleware, so it would carry neither frame-ancestors nor the
+// consent-dependent CSP and cache headers (card 1492). Like the other list
+// pages, this one computes its posts on demand from Astro.params.
+export const prerender = false;
 
-export const getStaticPaths = (async () => {
-  // Get all non-draft posts from both locations
-  const allPosts = await getPublishedBlogPosts();
-  console.log('Total posts found:', allPosts.length);
+const POSTS_PER_PAGE = 15;
 
-  // Sort posts: featured first, then by date
-  const sortedPosts = sortPostsByDate(allPosts).sort((a, b) => {
-    // Featured posts come first
-    if (a.data.featured && !b.data.featured) return -1;
-    if (!a.data.featured && b.data.featured) return 1;
-    // Then sort by date (already sorted by sortPostsByDate)
-    return 0;
-  });
-
-  const POSTS_PER_PAGE = 15;
-  const totalPages = Math.ceil(sortedPosts.length / POSTS_PER_PAGE);
-  console.log('Total pages calculated:', totalPages);
-
-  // If there's only one page or no posts, don't generate any pagination routes
-  if (totalPages <= 1) {
-    console.log('Not generating pagination routes - only 1 page or less');
-    return [];
-  }
-
-  // Generate paths for all pages (2 and beyond, since page 1 is index.astro)
-  const paths = Array.from({ length: totalPages - 1 }, (_, i) => {
-    const pageNum = i + 2; // Start from page 2
-    const startIndex = (pageNum - 1) * POSTS_PER_PAGE;
-    const endIndex = startIndex + POSTS_PER_PAGE;
-    const pagesPosts = sortedPosts.slice(startIndex, endIndex);
-
-    console.log(`Page ${pageNum}: ${pagesPosts.length} posts (indices ${startIndex}-${endIndex-1})`);
-
-    return {
-      params: { page: pageNum.toString() },
-      props: {
-        posts: pagesPosts,
-        currentPage: pageNum,
-        totalPages,
-        totalPosts: sortedPosts.length
-      }
-    };
-  });
-
-  console.log('Generated paths:', paths.map(p => `page ${p.params.page} with ${p.props.posts.length} posts`));
-  return paths;
-}) satisfies GetStaticPaths;
-
-// Try to get data from props first, but fallback to computing it ourselves
-let { posts: paginatedPosts = [], currentPage, totalPages, totalPosts } = Astro.props;
-
-// Debug: Let's see what we actually have
-console.log('Astro.params:', Astro.params);
-console.log('Astro.props:', Astro.props);
-console.log('Current page from params:', Astro.params.page);
-
-// If props are empty, compute the data ourselves as a fallback
-if (!paginatedPosts.length && !currentPage) {
-  console.log('Props are empty, computing data ourselves...');
-
-  // Get all posts for computation
-  const allPosts = await getPublishedBlogPosts();
-
-  // Sort posts: featured first, then by date
-  const sortedPosts = sortPostsByDate(allPosts).sort((a, b) => {
-    // Featured posts come first
-    if (a.data.featured && !b.data.featured) return -1;
-    if (!a.data.featured && b.data.featured) return 1;
-    // Then sort by date (already sorted by sortPostsByDate)
-    return 0;
-  });
-
-  const POSTS_PER_PAGE = 15;
-  currentPage = parseInt(Astro.params.page || '2');
-  totalPages = Math.ceil(sortedPosts.length / POSTS_PER_PAGE);
-  totalPosts = sortedPosts.length;
-
-  const startIndex = (currentPage - 1) * POSTS_PER_PAGE;
-  const endIndex = startIndex + POSTS_PER_PAGE;
-  paginatedPosts = sortedPosts.slice(startIndex, endIndex);
-
-  console.log(`Computed: page ${currentPage}, posts ${paginatedPosts.length}, total ${totalPosts}`);
-}
-
-// Get all posts for sidebar stats
+// Get all non-draft posts from both locations
 const allPosts = await getPublishedBlogPosts();
 
+// Sort posts: featured first, then by date (same order as BlogIndex.astro)
 const sortedPosts = sortPostsByDate(allPosts).sort((a, b) => {
   // Featured posts come first
   if (a.data.featured && !b.data.featured) return -1;
@@ -104,6 +28,21 @@ const sortedPosts = sortPostsByDate(allPosts).sort((a, b) => {
   // Then sort by date (already sorted by sortPostsByDate)
   return 0;
 });
+
+const totalPosts = sortedPosts.length;
+const totalPages = Math.ceil(totalPosts / POSTS_PER_PAGE);
+
+// Only canonical page numbers from 2 to totalPages exist (page 1 is /blog).
+// 0, 1, 02, 2.5, abc or a page past the end answer 404, like unknown
+// categories and tags (no redirect, no empty 200).
+const seite = Astro.params.page ?? '';
+const currentPage = /^[1-9][0-9]*$/.test(seite) ? Number(seite) : NaN;
+if (!Number.isSafeInteger(currentPage) || currentPage < 2 || currentPage > totalPages) {
+  return Astro.rewrite('/404');
+}
+
+const startIndex = (currentPage - 1) * POSTS_PER_PAGE;
+const paginatedPosts = sortedPosts.slice(startIndex, startIndex + POSTS_PER_PAGE);
 
 const featuredPosts = sortedPosts.filter(post => post.data.featured);
 

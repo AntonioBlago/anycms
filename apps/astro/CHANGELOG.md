@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Content Security Policy (2026-12-08, #1430): header on every HTML page, `script-src 'self'` plus
+  hashes of the own inline scripts (`src/lib/csp.ts`), no `'unsafe-inline'`. Google hosts only
+  with the cookie `anycms-consent=granted` (rule `gaFreigabe`, applied in `src/middleware.ts`), a
+  measurement id, consent texts for the page language and a path outside `/admin`. The consent
+  script mirrors the stored choice into that cookie and inserts gtag.js only where the response
+  allows it (`data-ga-frei`); measuring starts with the next page view. Admin without inline
+  handlers, `define:vars` and `ClientRouter` (`data-action` plus delegated listeners), so the
+  admin buttons keep working under the policy; titles and author names cannot inject a script.
+- Local fonts, no request to Google Fonts before consent (#1408): Bebas Neue and Inter are served
+  as woff2 (latin, latin-ext) from `public/fonts/` with the SIL OFL 1.1 next to them. The end-to-end
+  test checks that no file in `dist/` names a font CDN, that ÄÖÜäöüß fall into the latin
+  `unicode-range` and exist in the font's `cmap`, that the font names are applied with a generic
+  fallback, that the preload matches the CSS, that no CSS `url()` or `@import` points to another
+  host, and that Inter keeps its 100 to 900 weight axis. README: new section Privacy.
 - Major upgrade closes five advisories that the audit gate had listed as exceptions:
   astro GHSA-26w7-cxv4-gfx2 (critical, AVIF remote code execution), GHSA-2pvr-wf23-7pc7
   (SSRF), GHSA-8hv8-536x-4wqp (XSS), @astrojs/node GHSA-qh8j-hqjv-7m4x and

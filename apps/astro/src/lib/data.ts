@@ -85,7 +85,8 @@ export async function getCategories(): Promise<Category[]> {
     }
 
     // Convert to Category objects
-    const categories = Array.from(categoriesSet).map(cat => ({
+    // ANYCMS PATCH: a name without letters or digits ("???") has no URL.
+    const categories = Array.from(categoriesSet).filter(cat => slugify(cat) !== '').map(cat => ({
       id: slugify(cat),
       name: cat,
       slug: slugify(cat)
@@ -135,7 +136,8 @@ export async function getTags(): Promise<Tag[]> {
     }
 
     // Convert to Tag objects
-    const tags = Array.from(tagsSet).map(tag => ({
+    // ANYCMS PATCH: a name without letters or digits ("???") has no URL.
+    const tags = Array.from(tagsSet).filter(tag => slugify(tag) !== '').map(tag => ({
       id: slugify(tag),
       name: tag,
       slug: slugify(tag)

@@ -490,7 +490,7 @@ try {
       <div class="flex justify-end gap-4 pt-8 border-t border-border">
         <button
           type="button"
-          onclick="window.location.reload()"
+          data-action="reloadSettings"
           class="px-6 py-3 border border-border rounded-full hover:bg-surface transition-colors"
         >
           Cancel
@@ -507,7 +507,12 @@ try {
 
 
   <script>
-  
+    // Card 1430: no inline handlers (CSP); "Cancel" discards the form by reloading.
+    document.addEventListener('click', (ereignis) => {
+      const ziel = (ereignis.target as Element | null)?.closest<HTMLElement>('[data-action]');
+      if (ziel?.dataset.action === 'reloadSettings') window.location.reload();
+    });
+
     document.getElementById('settingsForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       

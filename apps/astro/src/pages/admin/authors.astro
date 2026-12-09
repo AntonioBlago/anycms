@@ -20,7 +20,8 @@ const authors = await getAuthors();
       <div class="flex items-center justify-between mb-4 pb-4 border-b border-border">
         <h2 class="text-xl font-display font-bold uppercase">All Authors</h2>
         <button
-          onclick="showAddAuthorModal()"
+          type="button"
+          data-action="showAddAuthorModal"
           class="px-6 py-2 bg-text text-background rounded-full font-bold hover:bg-text/90 transition-all hover:scale-105"
         >
           ADD AUTHOR
@@ -38,15 +39,19 @@ const authors = await getAuthors();
                   </div>
                   <div class="flex items-center gap-3">
                     <button
+                      type="button"
                       class="text-xs hover:opacity-70 transition-opacity uppercase tracking-wider"
-                      onclick={`editAuthor('${author.id}')`}
+                      data-action="editAuthor"
+                      data-id={author.id}
                     >
                       Edit
                     </button>
                     {author.id !== 'default' && (
                       <button
+                        type="button"
                         class="text-xs hover:text-red-500 transition-colors uppercase tracking-wider"
-                        onclick={`deleteAuthor('${author.id}')`}
+                        data-action="deleteAuthor"
+                        data-id={author.id}
                       >
                         Delete
                       </button>
@@ -70,6 +75,7 @@ const authors = await getAuthors();
           <button 
             type="button"
             id="close-modal"
+            aria-label="Close"
             class="text-text-muted hover:text-text transition-colors"
           >
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -132,7 +138,9 @@ const authors = await getAuthors();
                 <div>
                   <button
                     type="button"
-                    onclick="window.openImagePicker('author-avatar', 'avatar')"
+                    data-action="openImagePicker"
+                    data-target="author-avatar"
+                    data-picker-type="avatar"
                     class="px-4 py-2 bg-text text-background rounded-lg hover:opacity-90 transition-opacity"
                   >
                     Choose Image
@@ -247,9 +255,16 @@ const authors = await getAuthors();
     </div>
   </div>
 
-  <script define:vars={{ authorsData: authors }}>
-    // Authors data
-    let authors = authorsData || [];
+  <!-- Card 1430: server data as JSON, not as templated script variables (CSP). `<` is escaped
+       as a JSON unicode escape, so a name cannot close the block. -->
+  <script type="application/json" id="authors-data" set:html={JSON.stringify(authors).replace(/</g, '\\u003c')} />
+
+  <script>
+    // Card 1430: no inline handlers (CSP). Buttons carry data-action and
+    // data-id; one delegated listener dispatches.
+    type Autor = { id: string; name: string; email: string; bio?: string; avatar?: string;
+      social?: { twitter?: string; github?: string; linkedin?: string; website?: string } };
+    const authors: Autor[] = JSON.parse(document.getElementById('authors-data')?.textContent || '[]');
 
     // Modal elements
     const modal = document.getElementById('author-modal');
@@ -289,19 +304,17 @@ const authors = await getAuthors();
       }
     }
 
-    // Update avatar preview
-    function updateAvatarPreview(url) {
+    // Update avatar preview (the URL goes into a property, never into markup)
+    function updateAvatarPreview(url: string) {
       const previewContainer = document.getElementById('avatar-preview');
       if (!previewContainer) return;
-      
+
       if (url) {
-        previewContainer.innerHTML = `
-          <img 
-            src="${url}" 
-            alt="Avatar preview" 
-            class="w-24 h-24 rounded-full object-cover border-2 border-border"
-          />
-        `;
+        const bild = document.createElement('img');
+        bild.src = url;
+        bild.alt = 'Avatar preview';
+        bild.className = 'w-24 h-24 rounded-full object-cover border-2 border-border';
+        previewContainer.replaceChildren(bild);
       } else {
         previewContainer.innerHTML = `
           <div class="w-24 h-24 rounded-full bg-surface border-2 border-border flex items-center justify-center">
@@ -314,12 +327,7 @@ const authors = await getAuthors();
     }
     
     // Make updateAvatarPreview globally available for the image picker
-    window.updateAvatarPreview = updateAvatarPreview;
-    
-    // Make showModal globally available
-    window.showAddAuthorModal = function() {
-      showModal('Add New Author', 'Add Author');
-    };
+    (window as unknown as { updateAvatarPreview: typeof updateAvatarPreview }).updateAvatarPreview = updateAvatarPreview;
 
     // Watch for avatar field changes
     if (avatarField) {
@@ -362,7 +370,7 @@ const authors = await getAuthors();
     });
 
     // Edit author
-    window.editAuthor = function(id) {
+    function editAuthor(id: string) {
       const author = authors.find(a => a.id === id);
       if (!author) return;
 
@@ -384,7 +392,7 @@ const authors = await getAuthors();
     }
 
     // Delete author
-    window.deleteAuthor = async function(id) {
+    async function deleteAuthor(id: string) {
       const author = authors.find(a => a.id === id);
       if (!author) return;
 
@@ -411,9 +419,30 @@ const authors = await getAuthors();
       }
     }
 
+    document.addEventListener('click', (ereignis) => {
+      const ziel = (ereignis.target as Element | null)?.closest<HTMLElement>('[data-action]');
+      if (!ziel) return;
+      switch (ziel.dataset.action) {
+        case 'showAddAuthorModal':
+          showModal('Add New Author', 'Add Author');
+          break;
+        case 'editAuthor':
+          editAuthor(ziel.dataset.id ?? '');
+          break;
+        case 'deleteAuthor':
+          deleteAuthor(ziel.dataset.id ?? '');
+          break;
+      }
+    });
+
+    document.addEventListener('keydown', (ereignis) => {
+      if (ereignis.key === 'Escape' && modal && !modal.classList.contains('hidden')) hideModal();
+    });
+
     // Form submission
     form?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!(form instanceof HTMLFormElement)) return;
 
       const formData = new FormData(form);
       const id = formData.get('id') || '';

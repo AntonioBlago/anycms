@@ -34,6 +34,11 @@ const sortedPosts = sortPostsByDate(allPosts);
 // Get all categories from JSON file
 const categoriesData = await getCategories();
 const categories = categoriesData.map(cat => cat.name);
+
+// ANYCMS PATCH: an unknown category answers 404 (no redirect, no empty 200).
+if (sortedPosts.length === 0 && !categories.some(c => slugify(c) === category)) {
+  return Astro.rewrite('/404');
+}
 const allBlogPosts = await getPublishedBlogPosts();
 
 // Format category name for display

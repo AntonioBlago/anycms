@@ -2,22 +2,15 @@
 import AdminLayout from '../../layouts/AdminLayout.astro';
 import { getTags } from '../../lib/data';
 import { getPublishedBlogPosts } from '../../lib/posts';
+// ANYCMS PATCH: the one slug function (ä->ae, ö->oe, ü->ue, ß->ss) instead of
+// an own copy that dropped umlauts ("Größe" became "gre").
+import { normalizeTagName } from '../../lib/utils';
 
 // Get tags
 const tagsData = await getTags();
 
 // Get all posts to count usage
 const allPosts = await getPublishedBlogPosts();
-
-// Function to normalize tag names for comparison
-function normalizeTagName(tagName) {
-  return tagName
-    .toLowerCase()
-    .replace(/[^\w\s-]/g, '') // Remove special characters except hyphens and spaces
-    .replace(/\s+/g, '-') // Replace spaces with hyphens
-    .replace(/-+/g, '-') // Replace multiple hyphens with single hyphen
-    .trim();
-}
 
 // Count posts per tag with normalized matching
 const postCountMap = new Map();

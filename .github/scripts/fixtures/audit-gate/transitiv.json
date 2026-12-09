@@ -1,0 +1,78 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "A": {
+      "name": "A",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "B"
+      ],
+      "effects": [],
+      "range": "<9.9.9",
+      "nodes": [
+        "node_modules/A"
+      ],
+      "fixAvailable": false
+    },
+    "C": {
+      "name": "C",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "B"
+      ],
+      "effects": [],
+      "range": "<9.9.9",
+      "nodes": [
+        "node_modules/C"
+      ],
+      "fixAvailable": false
+    },
+    "B": {
+      "name": "B",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1,
+          "name": "B",
+          "dependency": "B",
+          "title": "Testbefund GHSA-xxxx-xxxx-0002",
+          "url": "https://github.com/advisories/GHSA-xxxx-xxxx-0002",
+          "severity": "high",
+          "cwe": [],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": "<9.9.9"
+        }
+      ],
+      "effects": [],
+      "range": "<9.9.9",
+      "nodes": [
+        "node_modules/B"
+      ],
+      "fixAvailable": false
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 3,
+      "critical": 0,
+      "total": 3
+    },
+    "dependencies": {
+      "prod": 12,
+      "dev": 0,
+      "optional": 0,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 12
+    }
+  }
+}

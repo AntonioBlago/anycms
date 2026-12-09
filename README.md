@@ -406,21 +406,71 @@ it back. So the tags are yours to render. Rules and pitfalls:
 ## Analytics and your privacy policy (Astro)
 
 With `PUBLIC_GA_MEASUREMENT_ID` (or `gaId` in `site-config.json`) the Astro
-starter asks first. A small prompt at the bottom of the page offers **Allow
-statistics** and **Decline**; Google Analytics (gtag.js) is only loaded after
-consent. **Cookie settings** in the footer opens the prompt again at any time,
-and declining deletes the Google Analytics cookies on your domain. Without a
-measurement id there is neither prompt nor script. The admin (`/admin`) loads
-no Google Analytics. The prompt follows the page language in German or
-English; other languages or your own wording go into
-`public/data/i18n/translations.json` as `"<lang>": { "consent": { "title",
-"text", "accept", "decline", "settings" } }`.
+starter asks first. A small prompt at the bottom of the page offers **Decline**
+and **Allow statistics**, both styled the same; Google Analytics (gtag.js) is
+only loaded after consent. Without a measurement id there is neither prompt nor
+script. The admin (`/admin`, including `/admin/login`) loads no Google
+Analytics.
 
-Names and storage durations for your privacy policy:
+Measuring starts with the next page view after **Allow statistics**, not on
+the page where the visitor clicks it. That page's Content Security Policy was
+sent before the click and does not allow Google (see
+[Content Security Policy (Astro)](#content-security-policy-astro)); the page
+is not reloaded, so focus and scroll position stay. To let the server see the
+choice, the starter mirrors it into the cookie `anycms-consent` (only
+`granted` or `denied`, 365 days, this host only, `SameSite=Lax`, `Secure` on
+https). The cookie only stores the choice; it is technically necessary under
+§ 25(2) no. 2 TDDDG. If the browser blocks cookies, nothing is measured.
+
+The prompt is shown only in the language of the page, and only German and
+English texts are built in (regional codes such as `de-AT` use the base
+language). On pages without consent texts the starter neither asks nor
+measures: no prompt, no "Cookie settings" link, no gtag.js. Today these are
+the languages es, fr, ja, ko, zh, pt, he, hi, id and vi. A consent given on a
+German or English page does not carry over to them either. If `locale` in
+`site-config.json` is such a language (for example `es_ES`), the whole site
+runs without measurement.
+
+To ask in another language, or with your own wording, add complete texts to
+`public/data/i18n/translations.json` under the key `consent`:
+`"<lang>": { "consent": { "title", "text", "accept", "decline", "settings" } }`.
+All five keys must be filled in, and `text` must contain the literal
+placeholder `_ga_{id}` (it becomes the real cookie name). A partial entry, or
+a file that is not valid JSON, counts as no text: other languages stay without
+prompt and measurement, German and English keep the built-in wording.
+
+Withdrawal: visitors can withdraw consent on every German or English page,
+at any time, with the **Cookie settings** button in the footer.
+Declining deletes `_ga` and every `_ga_*` cookie on your domain and its parent
+domains, for every path of the page. Pages without consent texts have no such
+button, but nothing is measured there.
+
+Build warning: when `astro build` sees a measurement id and a page language
+without consent texts (the base language of `locale`, or a language folder in
+`POSTS_DIR` such as `fr/`), the integration `anycms-consent` prints one build
+log line, e.g. `[anycms-consent] PUBLIC_GA_MEASUREMENT_ID is set, but
+there are no consent texts for: es, fr. Analytics stays off on these pages`.
+The build still completes. The check only sees what holds while the build
+runs: the environment of the build process, `site-config.json` and
+`POSTS_DIR` at that moment. If you set the measurement id only at runtime
+(Docker, Railway), there is no warning; check `locale` and the languages of
+your posts against the list above yourself.
+
+For your privacy policy (wording help, not legal advice):
+
+- Recipient: Google Ireland Limited; data may also be transferred to Google
+  LLC in the USA (third-country transfer).
+- Legal basis: consent, Art. 6(1)(a) GDPR and § 25(1) TDDDG. Storing the
+  choice itself (`anycms-consent`) is technically necessary, § 25(2) no. 2
+  TDDDG.
+- Withdrawal: at any time via "Cookie settings" in the footer.
+
+Names and storage durations:
 
 | Name | Kind | Set when | Purpose | Storage duration |
 |---|---|---|---|---|
-| `anycms-consent` | localStorage | the visitor chooses | remembers `granted` or `denied` | until the visitor clears the browser storage |
+| `anycms-consent` | localStorage | the visitor chooses | remembers `granted` or `denied`, nothing else (no time stamp, no id); technically necessary | until the visitor clears the browser storage |
+| `anycms-consent` | cookie (this host, `SameSite=Lax`, `Secure` on https) | the visitor chooses; renewed or deleted on every page view from the stored choice | tells the server the choice, `granted` or `denied`, nothing else, so it can allow Google in the Content Security Policy; technically necessary | 365 days |
 | `_ga` | cookie | only after consent, by Google Analytics | distinguishes visitors | 2 years (Google default; Chrome caps cookies at 400 days) |
 | `_ga_<ID>` | cookie | only after consent, by Google Analytics | keeps the session state; `<ID>` is the measurement id without `G-` | 2 years (as above) |
 | `admin-session` | cookie | only on admin login | keeps the admin logged in, technically necessary | 24 hours |
@@ -432,10 +482,50 @@ License 1.1, text in `apps/astro/public/fonts/OFL.txt`.
 
 Category, tag and author URLs use one spelling: lowercase, umlauts
 transliterated (`Rückbildung Tipps` becomes `/blog/category/rueckbildung-tipps`),
-no trailing slash. Earlier spellings (with spaces, with umlauts, or with the
-umlauts dropped) and the variant with a trailing slash answer `301` with the
+punctuation, `/` and `&` turned into one hyphen, no trailing slash. Earlier
+spellings (with spaces, with umlauts, or with the umlauts dropped), upper-case
+spellings and the variant with a trailing slash answer `301` with the
 canonical URL, which is also the one in canonical tags, the sitemap and every
-internal link.
+internal link. An unknown category or tag answers `404`. A name without any
+letter or digit (such as `???`) gets no URL.
+
+## Content Security Policy (Astro)
+
+Every HTML page of the Astro starter, including `/404` and `/admin/login`,
+answers with a `Content-Security-Policy` header (Astro's built-in
+`security.csp`, configured in `apps/astro/src/lib/csp.ts`):
+
+- `script-src 'self'` plus the SHA-256 hashes of the starter's own inline
+  scripts. There is no `'unsafe-inline'`, no `*` and no foreign host.
+- `object-src 'none'`, `base-uri 'self'`, `connect-src 'self'`.
+- `style-src` allows this origin and inline styles (style attributes and
+  syntax highlighting need them); no foreign host.
+- Google hosts (`https://*.googletagmanager.com` in `script-src`, the Google
+  Analytics hosts in `connect-src`) appear only when a measurement id is set,
+  the page language has consent texts, the path is not under `/admin` and the
+  request carries the cookie `anycms-consent=granted`, i.e. from the page view
+  after consent on. Without a measurement id the policy never names Google.
+
+Own scripts or tag hosts go into `security.csp` in
+`apps/astro/astro.config.mjs` (or `CSP_KONFIGURATION` in `src/lib/csp.ts`).
+Do not switch on `'unsafe-inline'` for scripts: it would let any injected
+script run. For an own inline script, keep its text in one constant, render it
+with `set:html` and add its hash, for example:
+
+```js
+// src/lib/csp.ts
+export const MEIN_SKRIPT = `console.log('hello');`;
+// ...and in CSP_KONFIGURATION.scriptDirective.hashes:
+hashes: [...INLINE_SKRIPT_HASHES, skriptHash(MEIN_SKRIPT)],
+```
+
+```astro
+<script is:inline set:html={MEIN_SKRIPT} />
+```
+
+Limits: `npm run dev` sends no CSP (an Astro limitation), so check the policy
+on the build (`npm run build && npm start`). The admin uses no client-side
+router, because Astro's CSP does not support it.
 
 ---
 

@@ -11,12 +11,13 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHmac } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, createHmac } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 
 const SECRET = 'whsec_e2e';
 const REPO = 'firma/blog';
@@ -268,7 +269,7 @@ try {
   assert.ok(titel.startsWith('E2E Blog'), `Titel der Startseite ist "${titel}", erwartet Beginn mit SITE_NAME`);
   assert.match(start, /Trademark research: the first step/, 'Startseite listet den Beitrag nicht (keine Blog-Übersicht)');
   // Die Mess-ID steckt im Einwilligungs-Skript, nicht in einem gtag.js-Tag.
-  assert.match(start, /<script data-consent>\(function\(\)\{const gaId = "G-E2ETEST";/, 'PUBLIC_GA_MEASUREMENT_ID wirkt nicht auf der Startseite');
+  assert.match(start, /<script data-consent data-ga-id="G-E2ETEST">\(function \(\) \{/, 'PUBLIC_GA_MEASUREMENT_ID wirkt nicht auf der Startseite');
   assert.deepEqual(gaAnfragen(start), [], 'Startseite lädt Google Analytics ohne Einwilligung');
   assert.match(seite, /"publisher":\{"@type":"Organization","name":"E2E Blog"/, 'JSON-LD-Publisher ist nicht SITE_NAME');
   const aboutAntwort = await fetch(`${SITE}/about`);
@@ -320,27 +321,86 @@ function gaAnfragen(html) {
 /**
  * Führt das ausgelieferte Einwilligungs-Skript (<script data-consent>) in
  * einer nachgebauten Browser-Umgebung aus: document mit Cookie-Speicher je
- * Domain, localStorage, location. Kein Browser nötig, geprüft wird genau der
- * Code der Seite. `speicher` und `dose` überleben den Aufruf und stehen für
- * localStorage und die Cookies des Browsers beim nächsten Seitenaufruf.
+ * Name, Domain und Pfad, localStorage, location, Fokus und Tastatur. Kein
+ * Browser nötig, geprüft wird genau der Code der Seite. `speicher` und `dose`
+ * überleben den Aufruf und stehen für localStorage und die Cookies des
+ * Browsers beim nächsten Seitenaufruf.
+ *
+ * Optionen: `host`, `pfad` (location.pathname), `speicherWirft` (localStorage
+ * wirft SecurityError, K3.10), `gtagFehler` (das eingefügte gtag.js löst
+ * `error` aus, etwa durch einen Adblocker, K3.10). Ohne `gtagFehler` steht eine
+ * Attrappe von gtag.js bereit: Sie setzt bei jedem neuen dataLayer-Eintrag
+ * `_ga`, solange der letzte consent-Eintrag nicht `analytics_storage: 'denied'`
+ * sagt (K3.1). `geschrieben` zeichnet jede geschriebene Cookie-Zeile auf (K3.2).
+ * Fehlt das Skript (Seite ohne Einwilligungstexte, K3.11), läuft nichts.
+ *
+ * Karte 1430: Jedes Skript sieht `document.currentScript.dataset` aus den
+ * data-Attributen seines Tags (die Mess-ID kommt als data-ga-id). Mit
+ * `alleSkripte` laufen alle ausführbaren Inline-Skripte der Seite in
+ * Dokumentreihenfolge (K1.7); `systemDunkel` beantwortet matchMedia.
+ * `<html>` hat eine classList (`klassen`), #theme-toggle einen Klick-Spion
+ * (`themeKlick`); `speicher` ist zugleich der Speicherspion.
  */
-function seiteImBrowser(html, speicher, dose, host = 'blog.example.de') {
-  const skript = html.match(/<script data-consent>([\s\S]*?)<\/script>/)?.[1];
-  assert.ok(skript, 'Einwilligungs-Skript <script data-consent> fehlt');
-  const banner = { hidden: true };
+function seiteImBrowser(html, speicher, dose, optionen = {}) {
+  const { host = 'blog.example.de', pfad = '/blog/rueckbildung-1', speicherWirft = false, gtagFehler = false, ohneSkriptErlaubt = false,
+    alleSkripte = false, systemDunkel = false, protokoll = 'http:' } = optionen;
+  const consentTag = html.match(/<script data-consent\b([^>]*)>([\s\S]*?)<\/script>/);
+  const skript = consentTag?.[2];
+  if (!ohneSkriptErlaubt) assert.ok(skript, 'Einwilligungs-Skript <script data-consent> fehlt');
+  const klassen = new Set();
+  const themeKnopf = /<button\b[^>]*\bid="theme-toggle"/.test(html)
+    ? { dataset: {}, lauscher: [], addEventListener(typ, fn) { if (typ === 'click') this.lauscher.push(fn); } }
+    : null;
+  const fokus = [];
+  let aktiv = null;
+  const fokussierbar = (name, el) => Object.assign(el, {
+    focus() { fokus.push({ name, hidden: el.hidden }); aktiv = el; },
+  });
+  const banner = fokussierbar('banner', { hidden: true });
   const eingefuegt = [];
-  const klickHandler = [];
+  const geschrieben = [];
+  const handler = { click: [], keydown: [] };
   const sichtbar = (domain) => domain === host || host.endsWith(`.${domain}`);
+  const pfadPasst = (p) => p === '/' || pfad === p || pfad.startsWith(`${p}/`);
   const document = {
-    getElementById: (id) => (id === 'consent-banner' ? banner : null),
-    createElement: (tag) => ({ tagName: tag.toUpperCase() }),
-    head: { appendChild: (el) => { eingefuegt.push(el); return el; } },
-    addEventListener: (typ, fn) => { if (typ === 'click') klickHandler.push(fn); },
+    getElementById: (id) => (id === 'consent-banner' ? banner : id === 'theme-toggle' ? themeKnopf : null),
+    documentElement: {
+      classList: {
+        add: (k) => { klassen.add(k); },
+        remove: (k) => { klassen.delete(k); },
+        contains: (k) => klassen.has(k),
+      },
+    },
+    currentScript: null,
+    readyState: 'complete',
+    // Für Astros eingebettete Modul-Skripte (K1.7): keine weiteren Elemente.
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => {
+      const el = { tagName: tag.toUpperCase(), lauscher: [] };
+      el.addEventListener = (typ, fn) => { if (typ === 'error') el.lauscher.push(fn); };
+      return el;
+    },
+    head: {
+      appendChild: (el) => {
+        eingefuegt.push(el);
+        if (gtagFehler) {
+          for (const fn of el.lauscher) fn({ type: 'error', target: el });
+          el.onerror?.({ type: 'error', target: el });
+        } else {
+          gtagAttrappe();
+        }
+        return el;
+      },
+    },
+    addEventListener: (typ, fn) => { if (handler[typ]) handler[typ].push(fn); },
+    get activeElement() { return aktiv; },
     get cookie() {
-      return [...dose].filter(([k]) => sichtbar(k.split('|')[1]))
+      return [...dose].filter(([k]) => { const [, d, p] = k.split('|'); return sichtbar(d) && pfadPasst(p); })
         .map(([k, v]) => `${k.split('|')[0]}=${v}`).join('; ');
     },
     set cookie(zeile) {
+      geschrieben.push(zeile);
       const [paar, ...attribute] = zeile.split(';').map((s) => s.trim());
       const name = paar.slice(0, paar.indexOf('='));
       const wert = paar.slice(paar.indexOf('=') + 1);
@@ -350,93 +410,2335 @@ function seiteImBrowser(html, speicher, dose, host = 'blog.example.de') {
       }));
       const domain = (attr.domain || host).replace(/^\./, '');
       if (!sichtbar(domain)) return; // fremde Domain: der Browser verwirft das
-      if (attr['max-age'] !== undefined && Number(attr['max-age']) <= 0) dose.delete(`${name}|${domain}`);
-      else dose.set(`${name}|${domain}`, wert);
+      const schluessel = `${name}|${domain}|${attr.path || '/'}`;
+      if (attr['max-age'] !== undefined && Number(attr['max-age']) <= 0) dose.delete(schluessel);
+      else dose.set(schluessel, wert);
     },
   };
-  const window = {
-    document,
-    location: { hostname: host },
-    localStorage: {
-      getItem: (k) => (speicher.has(k) ? speicher.get(k) : null),
-      setItem: (k, v) => { speicher.set(k, String(v)); },
-    },
+  // Karte 1430 K2.4: Reload- und Navigationsspion.
+  const navigiert = [];
+  const location = {
+    hostname: host, pathname: pfad, protocol: protokoll,
+    reload: () => navigiert.push('reload'),
+    assign: (u) => navigiert.push(`assign ${u}`),
+    replace: (u) => navigiert.push(`replace ${u}`),
   };
+  Object.defineProperty(location, 'href', { get: () => `${protokoll}//${host}${pfad}`, set: (u) => navigiert.push(`href ${u}`) });
+  const window = { document, location };
+  const speicherObjekt = {
+    getItem: (k) => (speicher.has(k) ? speicher.get(k) : null),
+    setItem: (k, v) => { speicher.set(k, String(v)); },
+  };
+  if (speicherWirft) {
+    const wurf = () => { const e = new Error('The operation is insecure.'); e.name = 'SecurityError'; throw e; };
+    Object.defineProperty(window, 'localStorage', { get: wurf });
+  } else {
+    window.localStorage = speicherObjekt;
+  }
   window.window = window;
+  window.matchMedia = (abfrage) => ({ matches: systemDunkel && /prefers-color-scheme:\s*dark/.test(abfrage) });
+  window.addEventListener = () => {};
+  // gtag.js-Attrappe: verarbeitet die Warteschlange und jeden neuen Eintrag.
+  function gtagAttrappe() {
+    const dl = window.dataLayer;
+    if (!dl) return;
+    const verarbeiten = () => {
+      const consent = [...dl].filter((e) => e[0] === 'consent').at(-1);
+      if (consent?.[2]?.analytics_storage !== 'denied') {
+        document.cookie = '_ga=GA1.1.123.456; Max-Age=63072000; path=/; domain=.example.de';
+      }
+    };
+    const push = dl.push.bind(dl);
+    dl.push = (...eintraege) => { const n = push(...eintraege); verarbeiten(); return n; };
+    verarbeiten();
+  }
   vm.createContext(window);
-  vm.runInContext(skript, window);
-  const klick = (attribut, wert = '') => {
-    const ziel = { hasAttribute: (a) => a === attribut, getAttribute: (a) => (a === attribut ? wert : null) };
-    ziel.closest = () => ziel;
-    for (const fn of klickHandler) fn({ target: ziel });
+  const ausfuehren = (attribute, code) => {
+    document.currentScript = { dataset: datensatz(attribute) };
+    try { vm.runInContext(code, window); } finally { document.currentScript = null; }
   };
-  return { window, banner, eingefuegt, klick };
+  if (alleSkripte) for (const s of ausfuehrbareInlineSkripte(html)) ausfuehren(s.attribute, s.code);
+  else if (skript) ausfuehren(consentTag[1], skript);
+  const themeKlick = () => {
+    assert.ok(themeKnopf, 'Seite ohne #theme-toggle');
+    for (const fn of themeKnopf.lauscher) fn({ type: 'click', target: themeKnopf });
+  };
+  const footer = fokussierbar('footer', {
+    hasAttribute: (a) => a === 'data-consent-open',
+    getAttribute: () => null,
+  });
+  footer.closest = () => footer;
+  const klick = (attribut, wert = '') => {
+    const ziel = attribut === 'data-consent-open' ? footer
+      : { hasAttribute: (a) => a === attribut, getAttribute: (a) => (a === attribut ? wert : null) };
+    ziel.closest ??= () => ziel;
+    for (const fn of handler.click) fn({ target: ziel });
+  };
+  const taste = (key) => { for (const fn of handler.keydown) fn({ key }); };
+  return { window, banner, footer, eingefuegt, geschrieben, fokus, klick, taste, klassen, themeKnopf, themeKlick, navigiert };
 }
 
-/** Cookie-Namen von Google Analytics im Speicher, unabhängig von der Domain. */
-function gaKekse(dose) {
-  return [...dose.keys()].map((k) => k.split('|')[0]).filter((n) => n === '_ga' || n.startsWith('_ga_'));
+/** data-Attribute eines Tags (Attributtext) als dataset, Namen in camelCase. */
+function datensatz(attribute = '') {
+  const ds = {};
+  for (const m of attribute.matchAll(/\sdata-([a-z0-9-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gi)) {
+    const name = m[1].toLowerCase().replace(/-([a-z0-9])/g, (_, z) => z.toUpperCase());
+    ds[name] = (m[2] ?? m[3] ?? m[4] ?? '').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  }
+  return ds;
 }
 
 /**
- * K1: Google Analytics nur nach Einwilligung, Widerruf löscht die Cookies.
- * `html` ist eine ausgelieferte Seite mit PUBLIC_GA_MEASUREMENT_ID=G-E2ETEST.
+ * Karte 1430: alle <script> ohne src, deren Typ ausführbar ist (kein type,
+ * text/javascript oder module), in Dokumentreihenfolge mit Attributtext,
+ * Inhalt und Position im HTML.
  */
-function pruefeEinwilligung(html) {
+function ausfuehrbareInlineSkripte(html) {
+  const skripte = [];
+  for (const { attribute, code, index } of skriptElemente(html)) {
+    if (/\ssrc\s*=/i.test(attribute)) continue;
+    const typ = attribute.match(/\stype\s*=\s*["']?([^"'\s>]+)/i)?.[1]?.toLowerCase();
+    if (typ && typ !== 'text/javascript' && typ !== 'module') continue;
+    skripte.push({ attribute, code, index, typ: typ ?? '' });
+  }
+  return skripte;
+}
+
+/**
+ * Karte 1430: alle <script>-Elemente so, wie der Browser sie sieht. Läuft
+ * Tag für Tag durch das HTML, überspringt Kommentare und den Inhalt von
+ * script, style, textarea und title, und liest Attributwerte in
+ * Anführungszeichen als Ganzes. Ein `<script>` innerhalb eines Attributwerts
+ * (etwa `<meta content="…">` mit einem Beitragstitel) ist deshalb kein Skript.
+ */
+function skriptElemente(html) {
+  const ergebnis = [];
+  const klein = html.toLowerCase();
+  const TAG = /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/y;
+  let i = 0;
+  while ((i = html.indexOf('<', i)) >= 0) {
+    if (html.startsWith('<!--', i)) {
+      const ende = html.indexOf('-->', i + 4);
+      i = ende < 0 ? html.length : ende + 3;
+      continue;
+    }
+    TAG.lastIndex = i;
+    const m = TAG.exec(html);
+    if (!m) { i += 1; continue; }
+    const name = m[1].toLowerCase();
+    let weiter = TAG.lastIndex;
+    if (['script', 'style', 'textarea', 'title'].includes(name)) {
+      const schluss = klein.indexOf(`</${name}`, weiter);
+      const ende = schluss < 0 ? html.length : schluss;
+      if (name === 'script') ergebnis.push({ attribute: m[2], code: html.slice(weiter, ende), index: i });
+      weiter = ende;
+    }
+    i = weiter;
+  }
+  return ergebnis;
+}
+
+/** Selbsttest: ein <script> in einem Attributwert zählt nicht, eines im HTML schon. */
+function selbsttestSkriptElemente() {
+  const html = '<meta content="x </script><script>alert(1)</script>"><input value=\'<script>b()</script>\'><!-- <script>c()</script> --><script>d()</script>';
+  assert.deepEqual(skriptElemente(html).map((s) => s.code), ['d()'], `Selbsttest skriptElemente: ${JSON.stringify(skriptElemente(html))}`);
+}
+
+/**
+ * K2.1, Option B: folgt den Location-Köpfen selbst (höchstens 3 Abrufe). Jede
+ * Antwort vor der letzten ist 301 mit Ziel auf SITE, keine URL kommt zweimal
+ * vor, die letzte antwortet 200, und es sind höchstens 2 Sprünge.
+ */
+async function folgeKette(start, SITE) {
+  const kette = [];
+  let url = start;
+  for (let abruf = 0; abruf < 3; abruf++) {
+    assert.ok(!kette.some((k) => k.url === url), `k2.1: Schleife, ${url} kommt in der Kette von ${start} zweimal vor`);
+    const antwort = await fetch(url, { redirect: 'manual' });
+    await antwort.body?.cancel();
+    const location = antwort.headers.get('location');
+    kette.push({ url, status: antwort.status });
+    if (antwort.status === 200) break;
+    assert.equal(antwort.status, 301, `k2.1: ${url} (Kette von ${start}) antwortet ${antwort.status}, erwartet 301`);
+    assert.ok(location, `k2.1: ${url} antwortet 301 ohne Location`);
+    const naechste = new URL(location, url);
+    assert.equal(naechste.origin, SITE, `k2.1: ${url} leitet auf fremden Origin ${location}`);
+    url = naechste.href;
+  }
+  assert.equal(kette.at(-1).status, 200, `k2.1: Kette von ${start} endet nicht mit 200: ${JSON.stringify(kette)}`);
+  assert.ok(kette.length - 1 <= 2, `k2.1: Kette von ${start} hat ${kette.length - 1} Sprünge: ${JSON.stringify(kette)}`);
+  return kette;
+}
+
+/** GET mit unverändertem Pfad (fetch würde //evil.com normalisieren). */
+function rohAbruf(SITE, pfad) {
+  const { hostname, port } = new URL(SITE);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname, port, path: pfad, method: 'GET' }, (res) => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode, ort: res.headers.location }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * Führt ES-Modul-Code in einem Kindprozess mit --experimental-strip-types aus
+ * (lädt .ts-Quellen der App ohne Build) und gibt stdout zurück.
+ */
+function tsAufruf(code, { cwd = process.cwd(), env = process.env } = {}) {
+  const lauf = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', code],
+    { cwd, env, encoding: 'utf8' });
+  assert.equal(lauf.status, 0, `Kindprozess scheiterte: ${lauf.stderr}`);
+  return lauf.stdout.trim();
+}
+
+/**
+ * K2.5: absolute URLs mit Herkunft SITE in Canonical, og:url, hreflang und den
+ * JSON-LD-Feldern url und @id.
+ */
+function selbstUrls(html, SITE) {
+  const urls = [];
+  for (const m of html.matchAll(/<link\b[^>]*\brel="(?:canonical|alternate)"[^>]*>/g)) {
+    const href = m[0].match(/\bhref="([^"]+)"/)?.[1];
+    if (href && (m[0].includes('canonical') || m[0].includes('hreflang'))) urls.push(href);
+  }
+  for (const m of html.matchAll(/<meta\b[^>]*property="og:url"[^>]*>/g)) {
+    const inhalt = m[0].match(/\bcontent="([^"]+)"/)?.[1];
+    if (inhalt) urls.push(inhalt);
+  }
+  const sammeln = (wert) => {
+    if (Array.isArray(wert)) return wert.forEach(sammeln);
+    if (!wert || typeof wert !== 'object') return;
+    for (const [k, v] of Object.entries(wert)) {
+      if ((k === 'url' || k === '@id') && typeof v === 'string') urls.push(v);
+      else sammeln(v);
+    }
+  };
+  for (const m of html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)) {
+    try { sammeln(JSON.parse(m[1])); } catch { /* kein gültiges JSON-LD: nicht Teil dieser Prüfung */ }
+  }
+  return urls.map((u) => u.replace(/&amp;/g, '&')).filter((u) => {
+    try { return new URL(u).origin === SITE; } catch { return false; }
+  });
+}
+
+/** Cookie-Namen von Google Analytics im Speicher, unabhängig von der Domain. */
+function gaKekse(dose, ohneDomain = '') {
+  return [...dose.keys()].filter((k) => !ohneDomain || k.split('|')[1] !== ohneDomain)
+    .map((k) => k.split('|')[0]).filter((n) => n === '_ga' || n.startsWith('_ga_'));
+}
+
+/** consent-Einträge im dataLayer (gtag-Aufrufe als arguments-Objekte). */
+function consentEintraege(window) {
+  return [...(window.dataLayer ?? [])].filter((e) => e[0] === 'consent').map((e) => ({ art: e[1], ...e[2] }));
+}
+
+/** Markup der Abfrage (#consent-banner bis vor das Skript) und des Footer-Buttons. */
+function abfrageMarkup(html) {
+  const banner = html.match(/<div id="consent-banner"[\s\S]*?(?=<script data-consent\b)/)?.[0] ?? '';
+  const footerKnopf = html.match(/<button\b[^>]*\bdata-consent-open\b[^>]*>[^<]*<\/button>/)?.[0] ?? '';
+  return { banner, footerKnopf };
+}
+
+/** Relative Leuchtdichte und Kontrast nach WCAG 2.x aus #rgb oder #rrggbb. */
+function kontrast(a, b) {
+  const leuchte = (hex) => {
+    const h = hex.replace('#', '');
+    const voll = h.length === 3 ? [...h].map((c) => c + c).join('') : h;
+    const [r, g, bl] = [0, 2, 4].map((i) => parseInt(voll.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hell, dunkel] = [leuchte(a), leuchte(b)].sort((x, y) => y - x);
+  return (hell + 0.05) / (dunkel + 0.05);
+}
+
+/** --color-*-Werte aus global.css für :root (hell) und .dark (dunkel). */
+async function farbTokens() {
+  const css = await readFile(path.resolve('src/assets/styles/global.css'), 'utf8');
+  const block = (selektor) => {
+    const inhalt = css.match(new RegExp(`${selektor}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    return Object.fromEntries([...inhalt.matchAll(/--color-([a-z-]+):\s*(#[0-9a-f]{3,6})/gi)].map((m) => [m[1], m[2]]));
+  };
+  return { hell: block(':root'), dunkel: block('\\.dark') };
+}
+
+/**
+ * K1, K3 und K4: Google Analytics nur nach Einwilligung, Widerruf löscht die
+ * Cookies, Bedienung per Tastatur. `html` ist eine ausgelieferte, übersetzte
+ * Seite (DE oder EN) mit PUBLIC_GA_MEASUREMENT_ID=G-E2ETEST.
+ */
+async function pruefeEinwilligung(html, freiHtml) {
+  // Karte 1430: `html` ohne Cookie abgerufen (Header streng, kein data-ga-frei),
+  // `freiHtml` dieselbe Seite mit Cookie anycms-consent=granted (data-ga-frei).
+  assert.doesNotMatch(html, /<script data-consent\b[^>]*\sdata-ga-frei\b/, 'k2.2: HTML ohne Cookie trägt data-ga-frei');
+  assert.match(freiHtml, /<script data-consent\b[^>]*\sdata-ga-frei\b/, 'k2.2: HTML mit Cookie granted ohne data-ga-frei');
   assert.deepEqual(gaAnfragen(html), [], 'Seite lädt Google Analytics ohne Einwilligung');
   assert.match(html, /<div id="consent-banner"[^>]*\shidden[\s>]/, 'Einwilligungsabfrage fehlt oder ist nicht standardmäßig versteckt');
   assert.match(html, /<button type="button" data-consent-open/, 'Footer ohne Link zum Widerruf (Cookie-Einstellungen)');
   assert.match(html, /_ga und _ga_E2ETEST|_ga and _ga_E2ETEST/, 'Abfrage nennt die Cookie-Namen nicht');
+  assert.match(html, /bis zu 2 Jahre|up to 2 years/, 'Abfrage nennt die Speicherdauer nicht');
+  const deutsch = /<html[^>]*\blang="de"/.test(html);
+  const { banner: bannerHtml, footerKnopf } = abfrageMarkup(html);
+  assert.ok(bannerHtml && footerKnopf, 'k4: Markup von Abfrage oder Footer-Button nicht gefunden');
+  const bannerTag = bannerHtml.match(/^<div[^>]*>/)[0];
+  const klassen = (tag) => (tag.match(/\bclass="([^"]*)"/)?.[1] ?? '').split(/\s+/);
+  const knoepfe = [...bannerHtml.matchAll(/<button\b[^>]*\bdata-consent-choice="(denied|granted)"[^>]*>([^<]*)<\/button>/g)];
+  assert.equal(knoepfe.length, 2, 'k3.5: Abfrage ohne genau zwei Schaltflächen');
+
+  // --- K3.5: gleich gewichtet, nichts vorausgewählt, Footer-Button erreichbar ---
+  assert.deepEqual(knoepfe.map((k) => k[1]), ['denied', 'granted'], 'k3.5: "Ablehnen" steht nicht vor "erlauben"');
+  assert.equal(klassen(knoepfe[0][0]).join(' '), klassen(knoepfe[1][0]).join(' '), 'k3.5: Schaltflächen unterschiedlich gestaltet');
+  assert.deepEqual(knoepfe.map((k) => k[2]), deutsch ? ['Ablehnen', 'Statistik erlauben'] : ['Decline', 'Allow statistics'], 'k3.5: Beschriftung der Schaltflächen');
+  assert.doesNotMatch(bannerHtml, /\bautofocus\b|\bchecked\b|aria-pressed/, 'k3.5: eine Schaltfläche ist vorausgewählt');
+  assert.doesNotMatch(footerKnopf, /tabindex="-1"|\shidden[\s>=]|\sdisabled[\s>=]/, 'k3.5: Footer-Button nicht per Tastatur erreichbar');
+
+  // --- K4.2: Dialog-Attribute, Footer-Button mit sichtbarem Text ---
+  assert.match(bannerTag, /\brole="dialog"/, 'k4.2: Abfrage ohne role="dialog"');
+  assert.doesNotMatch(bannerTag, /aria-modal="true"/, 'k4.2: Abfrage ist modal');
+  for (const attr of ['aria-labelledby', 'aria-describedby']) {
+    const id = bannerTag.match(new RegExp(`\\b${attr}="([^"]+)"`))?.[1];
+    assert.ok(id, `k4.2: ${attr} fehlt`);
+    const ziel = html.match(new RegExp(`<[a-z]+[^>]*\\bid="${id}"[^>]*>([^<]*)<`))?.[1] ?? '';
+    assert.ok(ziel.trim(), `k4.2: ${attr} verweist auf fehlende oder leere ID ${id}`);
+  }
+  assert.match(footerKnopf, /^<button type="button"/, 'k4.2: Footer-Link ist kein <button type="button">');
+  assert.equal(footerKnopf.match(/>([^<]*)<\/button>$/)[1], deutsch ? 'Cookie-Einstellungen' : 'Cookie settings', 'k4.2: Text des Footer-Buttons');
+  assert.doesNotMatch(footerKnopf, /aria-label=/, 'k4.2: Footer-Button mit abweichendem aria-label');
+
+  // --- K4.3: erreichbar bei 360 px, kein Ausdruck, hidden wirkt ---
+  const bk = klassen(bannerTag);
+  for (const k of ['fixed', 'overflow-y-auto', 'print:hidden']) assert.ok(bk.includes(k), `k4.3: Abfrage ohne ${k}`);
+  assert.ok(bk.includes('max-h-[70dvh]') || bk.includes('max-h-[70vh]'), 'k4.3: Abfrage ohne max-h-[70dvh]');
+  assert.deepEqual(bk.filter((k) => ['flex', 'block', 'grid', 'inline-flex', 'inline-block'].includes(k)), [], 'k4.3: flex/block/grid am Banner hebt hidden auf');
+  const reihe = bannerHtml.match(/<div class="([^"]*)">\s*<button\b[^>]*data-consent-choice/)?.[1] ?? '';
+  assert.ok(/\bflex-wrap\b|\bflex-col\b/.test(reihe), `k4.3: Schaltflächenreihe bricht nicht um (${reihe})`);
+  for (const k of knoepfe) assert.ok(klassen(k[0]).includes('min-h-11'), 'k4.3: Schaltfläche unter 44 px (min-h-11)');
+
+  // --- K4.4: nur Design-Tokens, Rahmen mindestens 3:1, Text 4,5:1, Fokusring ---
+  for (const [name, teil] of [['Abfrage', bannerHtml], ['Footer-Button', footerKnopf]]) {
+    assert.doesNotMatch(teil, /#[0-9a-f]{3,6}|dark:|outline-none/i, `k4.4: ${name} mit fester Farbe, dark: oder outline-none`);
+  }
+  const tokens = await farbTokens();
+  for (const thema of ['hell', 'dunkel']) {
+    const t = tokens[thema];
+    assert.ok(t.background && t['text-muted'], `k4.4: --color-* (${thema}) nicht in global.css gefunden`);
+    for (const k of knoepfe) {
+      const rahmen = klassen(k[0]).filter((c) => /^border-[a-z-]+$/.test(c) && t[c.slice('border-'.length)]);
+      assert.equal(rahmen.length, 1, `k4.4: Schaltfläche ohne Rahmen-Token: ${klassen(k[0]).join(' ')}`);
+      const wert = kontrast(t[rahmen[0].slice('border-'.length)], t.background);
+      assert.ok(wert >= 3, `k4.4: Rahmen ${rahmen[0]} (${thema}) nur ${wert.toFixed(2)}:1`);
+    }
+    const text = kontrast(t['text-muted'], t.background);
+    assert.ok(text >= 4.5, `k4.4: text-text-muted (${thema}) nur ${text.toFixed(2)}:1`);
+  }
+  // Negativprobe der Rechnung: border-border auf weiß liegt unter 3:1.
+  assert.ok(kontrast(tokens.hell.border, tokens.hell.background) < 3, 'k4.4: Kontrastrechnung prüft nichts');
+
+  // --- K4.6: Fokusring, Zielgröße, Banner nach dem Footer ---
+  for (const k of [...knoepfe.map((x) => x[0]), footerKnopf]) {
+    assert.match(k, /focus-visible:ring-2|focus-visible:outline\b/, `k4.6: ohne sichtbaren Fokusring: ${k.slice(0, 80)}`);
+  }
+  assert.ok(klassen(footerKnopf).includes('min-h-6'), 'k4.6: Footer-Button unter 24 px (min-h-6)');
+  assert.ok(html.indexOf('id="consent-banner"') > html.indexOf('<footer'), 'k4.6: Abfrage steht im DOM vor dem Footer');
 
   const speicher = new Map();
   const dose = new Map();
   const erwartetesSkript = 'https://www.googletagmanager.com/gtag/js?id=G-E2ETEST';
+  const nurEntscheidung = (schritt) => {
+    // K3.9: nur ein Schlüssel, nur granted oder denied
+    assert.ok([...speicher.keys()].every((k) => k === 'anycms-consent'), `k3.9: ${schritt}: weitere Schlüssel ${[...speicher.keys()]}`);
+    if (speicher.has('anycms-consent')) assert.ok(['granted', 'denied'].includes(speicher.get('anycms-consent')), `k3.9: ${schritt}: Wert ${speicher.get('anycms-consent')}`);
+  };
 
-  // Erster Besuch: Abfrage sichtbar, kein gtag.js, kein Cookie.
+  // Erster Besuch: Abfrage sichtbar, kein gtag.js, kein Cookie, kein Fokuswechsel.
   let s = seiteImBrowser(html, speicher, dose);
   assert.equal(s.banner.hidden, false, 'Ohne gespeicherte Entscheidung erscheint keine Abfrage');
   assert.equal(s.eingefuegt.length, 0, 'gtag.js wurde ohne Einwilligung eingefügt');
   assert.equal(s.window.dataLayer, undefined, 'dataLayer existiert ohne Einwilligung');
   assert.deepEqual(gaKekse(dose), [], '_ga-Cookie ohne Einwilligung');
+  assert.deepEqual(s.fokus, [], 'k4.1: Fokus wird beim ersten Besuch verschoben');
 
-  // Ablehnen: nichts geladen, Entscheidung gespeichert, beim nächsten Aufruf keine Abfrage.
+  // K4.5: Escape schließt ohne Entscheidung; bei geschlossener Abfrage tut Escape nichts.
+  s.taste('Escape');
+  assert.equal(s.banner.hidden, true, 'k4.5: Escape schließt die Abfrage nicht');
+  assert.equal(speicher.has('anycms-consent'), false, 'k4.5: Escape hat eine Entscheidung gespeichert');
+  assert.equal(s.eingefuegt.length, 0, 'k4.5: Escape lädt gtag.js');
+  s.taste('Escape');
+  assert.deepEqual(s.fokus, [], 'k4.5: Escape ohne Footer oder bei geschlossener Abfrage ruft focus() auf');
+
+  // Nächster Aufruf ohne Entscheidung: Abfrage wieder da. Ablehnen speichert, lädt nichts.
+  s = seiteImBrowser(html, speicher, dose);
+  assert.equal(s.banner.hidden, false, 'k4.5: nach Escape erscheint die Abfrage beim nächsten Aufruf nicht wieder');
   s.klick('data-consent-choice', 'denied');
   assert.equal(s.banner.hidden, true);
   assert.equal(s.eingefuegt.length, 0, 'gtag.js nach Ablehnen eingefügt');
+  assert.equal(s.window.dataLayer, undefined, 'k3.1: dataLayer nach Ablehnen ohne vorheriges Laden');
   assert.equal(speicher.get('anycms-consent'), 'denied');
+  nurEntscheidung('Ablehnen');
   s = seiteImBrowser(html, speicher, dose);
   assert.equal(s.banner.hidden, true, 'Abfrage erscheint trotz gespeicherter Ablehnung');
   assert.equal(s.eingefuegt.length, 0, 'gtag.js nach gespeicherter Ablehnung eingefügt');
+  assert.deepEqual(gaAnfragen(html), []);
 
-  // Footer-Link öffnet die Abfrage, Zustimmung (auch doppelt) lädt genau ein gtag.js.
+  // K4.1/K4.5: über den Footer geöffnet bekommt der Dialog den Fokus; Escape gibt ihn zurück.
   s.klick('data-consent-open');
   assert.equal(s.banner.hidden, false, 'Cookie-Einstellungen öffnen die Abfrage nicht');
+  assert.equal(s.window.document.activeElement, s.banner, 'k4.1: nach dem Öffnen über den Footer hat der Dialog keinen Fokus');
+  s.taste('Escape');
+  assert.equal(s.banner.hidden, true, 'k4.5: Escape schließt die über den Footer geöffnete Abfrage nicht');
+  assert.equal(s.window.document.activeElement, s.footer, 'k4.5: Fokus nach Escape nicht am Footer-Button');
+  assert.equal(speicher.get('anycms-consent'), 'denied', 'k4.5: Escape hat die Entscheidung geändert');
+  assert.equal(s.eingefuegt.length, 0, 'k4.5: Escape lädt gtag.js');
+
+  // Karte 1430 K2.4/K2.5: Ohne data-ga-frei (Header ohne Google) speichert
+  // "erlauben" die Entscheidung und das Cookie und schließt, lädt aber nichts.
+  s.klick('data-consent-open');
+  s.klick('data-consent-choice', 'granted');
+  assert.equal(s.eingefuegt.length, 0, 'k2.4: gtag.js auf einer Seite ohne Freigabe eingefügt (CSP-Verletzung)');
+  assert.equal(s.banner.hidden, true, 'k2.4: Abfrage bleibt nach erlauben ohne Freigabe sichtbar');
+  assert.deepEqual(s.navigiert, [], 'k2.4: erlauben lädt neu oder navigiert');
+  assert.equal(s.window.document.activeElement, s.footer, 'k2.4: Fokus nach erlauben ohne Freigabe nicht am Footer-Button (#1382 K4.1)');
+  assert.equal(dose.get(KEKS_SPIEGEL), 'granted', 'k2.3: erlauben setzt das Cookie anycms-consent nicht');
+  // Dieselbe Abfolge auf HTML mit data-ga-frei (gespeichert denied, Cookie
+  // noch granted): Zustimmung, auch doppelt, lädt genau ein gtag.js.
+  speicher.set('anycms-consent', 'denied');
+  s = seiteImBrowser(freiHtml, speicher, dose);
+  assert.equal(s.eingefuegt.length, 0, 'k2.4: gtag.js trotz gespeicherter Ablehnung');
+  assert.equal(dose.get(KEKS_SPIEGEL), 'denied', 'k2.3: Cookie folgt nicht dem Speicher');
+  s.klick('data-consent-open');
   s.klick('data-consent-choice', 'granted');
   s.klick('data-consent-choice', 'granted');
   assert.equal(s.eingefuegt.length, 1, `Nach Zustimmung ${s.eingefuegt.length} gtag.js statt genau einem`);
   assert.equal(s.eingefuegt[0].src, erwartetesSkript);
   assert.ok([...s.window.dataLayer].some((a) => a[0] === 'config' && a[1] === 'G-E2ETEST'), 'gtag config mit der Mess-ID fehlt');
   assert.equal(speicher.get('anycms-consent'), 'granted');
+  nurEntscheidung('Zustimmung');
+  assert.equal(s.window.document.activeElement, s.footer, 'k4.1: Fokus nach der Entscheidung nicht am Footer-Button');
+  assert.ok(s.fokus.filter((f) => f.name === 'banner').every((f) => f.hidden === false), 'k4.1: focus() auf der versteckten Abfrage');
 
-  // Nächster Seitenaufruf mit Zustimmung: genau ein gtag.js, keine Abfrage.
-  s = seiteImBrowser(html, speicher, dose);
+  // K3.1: jeder consent-Eintrag lehnt die Werbe-Signale ab.
+  const signaleOk = (eintraege) => eintraege.every((e) => e.ad_storage === 'denied' && e.ad_user_data === 'denied' && e.ad_personalization === 'denied');
+  let consent = consentEintraege(s.window);
+  assert.ok(consent.length >= 1 && consent.at(-1).analytics_storage === 'granted', `k3.1: consent nach Zustimmung ${JSON.stringify(consent)}`);
+  assert.ok(signaleOk(consent), `k3.1: Werbe-Signale nicht abgelehnt: ${JSON.stringify(consent)}`);
+
+  // Nächster Seitenaufruf mit Zustimmung (Cookie granted, also data-ga-frei): genau ein gtag.js, keine Abfrage.
+  s = seiteImBrowser(freiHtml, speicher, dose);
   assert.equal(s.banner.hidden, true, 'Abfrage erscheint trotz gespeicherter Zustimmung');
   assert.equal(s.eingefuegt.length, 1, 'Nach gespeicherter Zustimmung nicht genau ein gtag.js');
-  // gtag.js setzt seine Cookies auf die Hauptdomain; ein fremdes Cookie bleibt.
+  // gtag.js setzt seine Cookies auf die Hauptdomain, auch mit eigenem Pfad; ein fremdes Cookie bleibt.
   s.window.document.cookie = '_ga=GA1.1.123.456; Max-Age=63072000; path=/; domain=.example.de';
   s.window.document.cookie = '_ga_E2ETEST=GS1.1.789; Max-Age=63072000; path=/; domain=.example.de';
+  s.window.document.cookie = '_ga_E2ETEST=GS1.1.790; Max-Age=63072000; path=/blog';
   s.window.document.cookie = 'theme=dark; path=/';
-  assert.deepEqual(gaKekse(dose).sort(), ['_ga', '_ga_E2ETEST']);
+  assert.deepEqual(gaKekse(dose).sort(), ['_ga', '_ga_E2ETEST', '_ga_E2ETEST']);
 
-  // Widerruf über den Footer-Link: _ga und _ga_<ID> gelöscht, Messung aus.
+  // Widerruf über den Footer: _ga und _ga_<ID> gelöscht (auch path=/blog), Messung aus (K1.3, K3.1, K3.2).
   s.klick('data-consent-open');
+  let ab = s.geschrieben.length;
   s.klick('data-consent-choice', 'denied');
   assert.deepEqual(gaKekse(dose), [], `Nach Widerruf noch GA-Cookies: ${gaKekse(dose)}`);
-  assert.ok(dose.has('theme|blog.example.de'), 'Widerruf hat ein fremdes Cookie gelöscht');
+  assert.ok(dose.has('theme|blog.example.de|/'), 'Widerruf hat ein fremdes Cookie gelöscht');
   assert.equal(s.window['ga-disable-G-E2ETEST'], true, 'Messung läuft nach Widerruf auf der Seite weiter');
   assert.equal(speicher.get('anycms-consent'), 'denied');
+  nurEntscheidung('Widerruf');
+  pruefeLoeschzeilen(s.geschrieben.slice(ab), 'Widerruf');
+  consent = consentEintraege(s.window);
+  assert.equal(consent.at(-1).analytics_storage, 'denied', `k3.1: kein consent-Eintrag mit analytics_storage denied: ${JSON.stringify(consent)}`);
+  let laenge = s.window.dataLayer.length;
+  s.window.gtag('event', 'klick');
+  assert.equal(s.window.dataLayer.length, laenge, 'k3.1: gtag(event) nach Widerruf landet im dataLayer');
+  assert.deepEqual(gaKekse(dose), [], 'k3.1: nach Widerruf setzt gtag.js ein neues _ga');
+
+  // K3.1: erneute Zustimmung auf derselben Seite misst wieder, ohne zweites gtag.js.
+  s.klick('data-consent-open');
+  s.klick('data-consent-choice', 'granted');
+  assert.equal(s.window['ga-disable-G-E2ETEST'], false, 'k3.1: ga-disable bleibt nach erneuter Zustimmung true');
+  assert.equal(s.eingefuegt.length, 1, `k3.1: ${s.eingefuegt.length} gtag.js nach erneuter Zustimmung`);
+  consent = consentEintraege(s.window);
+  assert.equal(consent.at(-1).analytics_storage, 'granted', 'k3.1: kein neuer consent-Eintrag nach erneuter Zustimmung');
+  // Und wieder ablehnen: kein weiterer Eintrag, kein Cookie.
+  s.klick('data-consent-open');
+  s.klick('data-consent-choice', 'denied');
+  laenge = s.window.dataLayer.length;
+  s.window.gtag('event', 'klick');
+  assert.equal(s.window.dataLayer.length, laenge, 'k3.1: gtag(event) nach zweitem Widerruf im dataLayer');
+  assert.deepEqual(gaKekse(dose), [], 'k3.1: GA-Cookie nach zweitem Widerruf');
+  assert.ok(signaleOk(consentEintraege(s.window)), 'k3.1: ein consent-Eintrag gibt Werbe-Signale frei');
   s = seiteImBrowser(html, speicher, dose);
   assert.equal(s.eingefuegt.length, 0, 'gtag.js nach Widerruf wieder eingefügt');
+
+  // --- K3.2: Altbestand ohne gespeicherte Entscheidung wird gelöscht, fremde Domain bleibt ---
+  const altSpeicher = new Map();
+  const altDose = new Map([
+    ['_ga|example.de|/', 'GA1.1.alt'],
+    ['_ga_E2ETEST|blog.example.de|/blog', 'GS1.1.alt'],
+    ['_ga|andere-seite.de|/', 'GA1.1.fremd'],
+    ['theme|blog.example.de|/', 'dark'],
+  ]);
+  s = seiteImBrowser(html, altSpeicher, altDose, { pfad: '/blog/rueckbildung-1' });
+  assert.equal(s.eingefuegt.length, 0, 'k3.2: gtag.js beim Löschen des Altbestands geladen');
+  assert.deepEqual(gaKekse(altDose, 'andere-seite.de'), [], `k3.2: Altbestand bleibt: ${[...altDose.keys()]}`);
+  assert.ok(altDose.has('_ga|andere-seite.de|/'), 'k3.2: Cookie einer fremden Domain angefasst');
+  assert.ok(altDose.has('theme|blog.example.de|/'), 'k3.2: fremdes Cookie gelöscht');
+  pruefeLoeschzeilen(s.geschrieben, 'Altbestand');
+  assert.ok(s.geschrieben.some((z) => /path=\/blog(;|$)/.test(z)), 'k3.2: kein Löschbefehl für path=/blog');
+
+  // --- K3.10: werfender localStorage und geblocktes gtag.js ---
+  // Karte 1430 K2.5: Einfügen auf HTML mit data-ga-frei geprüft (Cookie noch
+  // granted, Speicher jetzt gesperrt); das Cookie wird dabei gelöscht.
+  const wurfDose = new Map([[KEKS_SPIEGEL, 'granted']]);
+  s = seiteImBrowser(freiHtml, new Map(), wurfDose, { speicherWirft: true });
+  assert.equal(s.eingefuegt.length, 0, 'k3.10: gtag.js bei werfendem Speicher ohne Klick eingefügt');
+  assert.equal(s.banner.hidden, false, 'k3.10: Abfrage fehlt bei werfendem Speicher');
+  s.klick('data-consent-choice', 'granted');
+  assert.equal(s.eingefuegt.length, 1, 'k3.10: erlauben lädt bei werfendem Speicher kein gtag.js');
+  assert.equal(wurfDose.has(KEKS_SPIEGEL), false, 'k2.3: anycms-consent bleibt bei werfendem Speicher stehen');
+  s = seiteImBrowser(html, new Map(), wurfDose, { speicherWirft: true });
+  assert.equal(s.banner.hidden, false, 'k3.10: Abfrage fehlt beim nächsten Aufruf');
+  assert.equal(s.eingefuegt.length, 0, 'k3.10: nächster Aufruf lädt gtag.js ohne Entscheidung');
+  const blockDose = new Map();
+  s = seiteImBrowser(freiHtml, new Map([['anycms-consent', 'granted']]), blockDose, { gtagFehler: true });
+  assert.equal(s.eingefuegt.length, 1, 'k3.10: gtag.js nicht eingefügt');
+  // Karte 1430 K2.5: kein _ga-Cookie und kein anderes Cookie als der Spiegel aus K2.3.
+  assert.deepEqual([...blockDose.keys()].filter((k) => k !== KEKS_SPIEGEL), [], 'k3.10: Cookie trotz geblocktem gtag.js');
+  assert.ok(s.geschrieben.every(istSpiegelZeile), `k3.10: andere Cookie-Zeile als der Spiegel: ${s.geschrieben}`);
+  s.klick('data-consent-open');
+  assert.equal(s.banner.hidden, false, 'k3.10: Footer öffnet die Abfrage nach geblocktem gtag.js nicht');
+}
+
+/** Karte 1430 K2.3: Schlüssel des Spiegel-Cookies in der Cookie-Dose von seiteImBrowser (Host-Cookie, Pfad /). */
+const KEKS_SPIEGEL = 'anycms-consent|blog.example.de|/';
+
+/**
+ * K2.3: genau die Zeilen, die das Einwilligungs-Skript für anycms-consent
+ * schreiben darf: granted/denied für 365 Tage (auf https mit secure) oder
+ * das Löschen ohne Wert. Nie mit domain=.
+ */
+function istSpiegelZeile(zeile) {
+  return /^anycms-consent=(granted|denied); path=\/; max-age=31536000; samesite=lax(; secure)?$/.test(zeile)
+    || /^anycms-consent=; path=\/; max-age=0; samesite=lax$/.test(zeile);
+}
+
+/**
+ * K2.3: Das Skript spiegelt den Speicher in das Cookie. Läufe mit Speicher
+ * granted, denied, leer und werfend, auf http und https. Gibt die Befunde
+ * zurück (leer = bestanden), damit der Selbsttest sie nutzen kann.
+ */
+function keksSpiegelBefunde(html) {
+  const befunde = [];
+  const fall = (name, speicher, { wirft = false, protokoll = 'http:', erwartet }) => {
+    const dose = new Map([[KEKS_SPIEGEL, 'granted'], ['theme|blog.example.de|/', 'dark']]);
+    const s = seiteImBrowser(html, speicher, dose, { speicherWirft: wirft, protokoll });
+    const spiegel = s.geschrieben.filter((z) => z.startsWith('anycms-consent='));
+    if (JSON.stringify(spiegel) !== JSON.stringify(erwartet)) befunde.push(`${name}: ${JSON.stringify(spiegel)} statt ${JSON.stringify(erwartet)}`);
+    for (const z of s.geschrieben) {
+      if (/domain=/i.test(z) && z.startsWith('anycms-consent=')) befunde.push(`${name}: domain= in ${z}`);
+      if (/^_ga[^=]*=[^;]/.test(z)) befunde.push(`${name}: _ga mit Wert: ${z}`);
+      if (!istSpiegelZeile(z) && !/^_ga(_[A-Za-z0-9]+)?=;/.test(z)) befunde.push(`${name}: fremde Zeile ${z}`);
+    }
+    if (wirft && dose.get(KEKS_SPIEGEL) === 'granted') befunde.push(`${name}: granted bei werfendem Speicher`);
+  };
+  const zeile = (wert, sicher = false) => [`anycms-consent=${wert}; path=/; max-age=31536000; samesite=lax${sicher ? '; secure' : ''}`];
+  const loeschen = ['anycms-consent=; path=/; max-age=0; samesite=lax'];
+  fall('granted', new Map([['anycms-consent', 'granted']]), { erwartet: zeile('granted') });
+  fall('granted https', new Map([['anycms-consent', 'granted']]), { protokoll: 'https:', erwartet: zeile('granted', true) });
+  fall('denied', new Map([['anycms-consent', 'denied']]), { erwartet: zeile('denied') });
+  fall('denied https', new Map([['anycms-consent', 'denied']]), { protokoll: 'https:', erwartet: zeile('denied', true) });
+  fall('leer', new Map(), { erwartet: loeschen });
+  fall('fremder Wert', new Map([['anycms-consent', 'vielleicht']]), { erwartet: loeschen });
+  fall('werfend', new Map(), { wirft: true, erwartet: loeschen });
+  return befunde;
+}
+
+/**
+ * K2.4: Abläufe über echte Abrufe. „streng → erlauben → neuer Abruf mit
+ * Cookie“, „Speicher granted ohne data-ga-frei“ und „frei → ablehnen →
+ * neuer Abruf mit Cookie“, mit Fokus- und Reload-Spion.
+ */
+async function pruefeFreigabeAblauf(SITE, pfad) {
+  const abruf = async (keks) => {
+    const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: keks ? { Cookie: `anycms-consent=${keks}` } : {} });
+    assert.equal(antwort.status, 200, `k2.4: ${pfad} ergab ${antwort.status}`);
+    return { kopf: cspKopf(antwort, `k2.4 ${pfad}`), html: await antwort.text() };
+  };
+  const speicher = new Map();
+  const dose = new Map();
+  const streng = await abruf();
+  assert.deepEqual(pruefeRichtlinie(streng.kopf, { freigabe: false }), [], `k2.4: ${pfad} ohne Cookie`);
+  let s = seiteImBrowser(streng.html, speicher, dose, { pfad });
+  s.klick('data-consent-choice', 'granted');
+  assert.equal(s.eingefuegt.length, 0, `k2.4: ${pfad}: erlauben fügt ohne Freigabe gtag.js ein (CSP-Verletzung)`);
+  assert.equal(s.banner.hidden, true, `k2.4: ${pfad}: Abfrage nach erlauben sichtbar`);
+  assert.deepEqual(s.fokus, [], `k2.4: ${pfad}: Fokus wird nach erlauben beim ersten Besuch verschoben (#1382 K4.1)`);
+  assert.deepEqual(s.navigiert, [], `k2.4: ${pfad}: erlauben lädt neu oder navigiert`);
+  assert.equal(speicher.get('anycms-consent'), 'granted', `k2.4: ${pfad}: Entscheidung nicht gespeichert`);
+  assert.equal(dose.get(KEKS_SPIEGEL), 'granted', `k2.4: ${pfad}: Cookie nicht gesetzt`);
+
+  // Nächster Abruf mit diesem Cookie: Freigabe im Header und data-ga-frei, genau ein gtag.js.
+  const frei = await abruf(dose.get(KEKS_SPIEGEL));
+  assert.deepEqual(pruefeRichtlinie(frei.kopf, { freigabe: true }), [], `k2.4: ${pfad} mit Cookie granted: ${frei.kopf}`);
+  assert.match(frei.html, /<script data-consent\b[^>]*\sdata-ga-frei\b/, `k2.4: ${pfad} mit Cookie granted ohne data-ga-frei`);
+  s = seiteImBrowser(frei.html, speicher, dose, { pfad });
+  assert.equal(s.eingefuegt.length, 1, `k2.4: ${pfad}: freigegebene Seite fügt nicht genau ein gtag.js ein`);
+  assert.equal(s.eingefuegt[0].src, 'https://www.googletagmanager.com/gtag/js?id=G-E2ETEST', `k2.4: ${pfad}: falsches gtag.js`);
+
+  // Speicher granted, HTML ohne data-ga-frei (Cookie gesperrt oder noch nicht gesendet): nichts, kein Wurf.
+  s = seiteImBrowser(streng.html, new Map([['anycms-consent', 'granted']]), new Map(), { pfad });
+  assert.equal(s.eingefuegt.length, 0, `k2.4: ${pfad}: Speicher granted ohne data-ga-frei fügt gtag.js ein`);
+  assert.equal(s.banner.hidden, true, `k2.4: ${pfad}: Abfrage trotz gespeicherter Zustimmung`);
+
+  // Frei → Ablehnen → nächster Abruf streng.
+  s = seiteImBrowser(frei.html, speicher, dose, { pfad });
+  s.klick('data-consent-open');
+  s.klick('data-consent-choice', 'denied');
+  assert.equal(s.window['ga-disable-G-E2ETEST'], true, `k2.4: ${pfad}: Ablehnen setzt ga-disable nicht`);
+  assert.equal(dose.get(KEKS_SPIEGEL), 'denied', `k2.4: ${pfad}: Ablehnen setzt das Cookie nicht auf denied`);
+  assert.deepEqual(s.navigiert, [], `k2.4: ${pfad}: Ablehnen lädt neu oder navigiert`);
+  const danach = await abruf(dose.get(KEKS_SPIEGEL));
+  assert.doesNotMatch(danach.kopf, /googletagmanager/, `k2.4: ${pfad}: nach Ablehnen nennt der Header Google`);
+  assert.deepEqual(pruefeRichtlinie(danach.kopf, { freigabe: false }), [], `k2.4: ${pfad}: nach Ablehnen nicht streng`);
+  assert.doesNotMatch(danach.html, /<script data-consent\b[^>]*\sdata-ga-frei\b/, `k2.4: ${pfad}: nach Ablehnen data-ga-frei im HTML`);
+}
+
+/**
+ * K3.2: Löschzeilen des Skripts tragen keinen Wert, nie domain=.de und keine
+ * Domain außerhalb der Kette blog.example.de, example.de.
+ */
+function pruefeLoeschzeilen(alleZeilen, schritt) {
+  // Karte 1430 K2.5: die Spiegel-Zeile aus K2.3 ist erlaubt, alles andere bleibt geprüft.
+  const zeilen = alleZeilen.filter((z) => !istSpiegelZeile(z));
+  assert.ok(zeilen.length > 0, `k3.2: ${schritt}: kein Löschbefehl geschrieben`);
+  for (const zeile of zeilen) {
+    assert.match(zeile, /^_ga(_[A-Za-z0-9]+)?=;/, `k3.2: ${schritt}: Cookie mit Wert oder fremdem Namen: ${zeile}`);
+    assert.match(zeile, /Max-Age=0/, `k3.2: ${schritt}: kein Löschbefehl: ${zeile}`);
+    const domain = zeile.match(/domain=([^;]+)/)?.[1];
+    if (domain) assert.ok(['.blog.example.de', '.example.de'].includes(domain), `k3.2: ${schritt}: Domain ${domain} außerhalb der Host-Kette`);
+  }
+}
+
+/**
+ * K3.11: Eine auf einer übersetzten Seite erteilte Einwilligung wirkt auf
+ * Seiten ohne Einwilligungstexte nicht: DE erlauben, danach fr und he mit
+ * demselben Speicher und denselben Cookies.
+ */
+function pruefeOhneUebersetzung(deutsch, seitenOhne) {
+  const speicher = new Map();
+  const dose = new Map();
+  let s = seiteImBrowser(deutsch, speicher, dose, { host: 'blog.example.de', pfad: '/de/blog/category/rueckbildung-tipps' });
+  s.klick('data-consent-choice', 'granted');
+  assert.equal(speicher.get('anycms-consent'), 'granted');
+  for (const [name, html] of Object.entries(seitenOhne)) {
+    const vorher = JSON.stringify([...speicher]);
+    const kekseVorher = JSON.stringify([...dose]);
+    s = seiteImBrowser(html, speicher, dose, { pfad: `/${name}/blog/rueckbildung-${name}`, ohneSkriptErlaubt: true });
+    assert.equal(s.eingefuegt.length, 0, `k3.11: ${name} fügt nach Einwilligung auf DE ein Script ein`);
+    assert.equal(s.window.dataLayer, undefined, `k3.11: ${name} legt einen dataLayer an`);
+    assert.deepEqual(s.geschrieben.filter((z) => z.includes('_ga')), [], `k3.11: ${name} schreibt ein GA-Cookie`);
+    assert.equal(JSON.stringify([...speicher]), vorher, `k3.11: ${name} ändert den Speicher`);
+    assert.equal(JSON.stringify([...dose]), kekseVorher, `k3.11: ${name} ändert die Cookies`);
+  }
+}
+
+/**
+ * K3.7: Elemente, die beim Laden eine Ressource von einem anderen Host als
+ * SITE holen (auch in <noscript>). Textlinks (<a href>) zählen nicht.
+ */
+function fremdeRessourcen(html, SITE) {
+  const treffer = [];
+  for (const m of html.matchAll(/<(script|link|img|iframe|source|video|audio|object|embed)\b[^>]*>/gi)) {
+    for (const a of m[0].matchAll(/\s(src|href|srcset|data|poster)\s*=\s*(["'])([^"']*)\2/gi)) {
+      const werte = a[1].toLowerCase() === 'srcset' ? a[3].split(',').map((w) => w.trim().split(/\s+/)[0]) : [a[3]];
+      for (const wert of werte) {
+        if (!/^(https?:)?\/\//i.test(wert)) continue;
+        if (new URL(wert, SITE).origin !== SITE) treffer.push(m[0]);
+      }
+    }
+  }
+  return treffer;
+}
+
+/** K3.7: Spuren eines Client-Routers (View Transitions) im HTML. */
+function clientRouter(html) {
+  return html.match(/astro-view-transitions|data-astro-transition/g) ?? [];
+}
+
+/** Selbsttest der beiden Prüffunktionen aus K3.7, damit sie nicht leer laufen. */
+function selbsttestFremdeRessourcen(SITE) {
+  for (const fragment of [
+    '<link rel="preconnect" href="https://www.googletagmanager.com">',
+    '<noscript><img src="https://www.google-analytics.com/g/collect?v=2"></noscript>',
+    '<script src="//www.googletagmanager.com/gtag/js"></script>',
+  ]) {
+    assert.equal(fremdeRessourcen(fragment, SITE).length, 1, `k3.7: Selbsttest erkennt ${fragment} nicht`);
+  }
+  assert.deepEqual(fremdeRessourcen('<a href="https://github.com/x">x</a>', SITE), [], 'k3.7: Selbsttest meldet einen Textlink');
+  assert.deepEqual(fremdeRessourcen(`<link rel="canonical" href="${SITE}/blog">`, SITE), [], 'k3.7: Selbsttest meldet die eigene Herkunft');
+  assert.equal(clientRouter('<meta name="astro-view-transitions-enabled" content="true">').length, 1, 'k3.7: Selbsttest erkennt den Client-Router nicht');
+}
+
+// --- Karte 1430, Meilenstein 1: Content Security Policy -----------------------
+
+/** K1.1: die neun Pfade, die in `urlsUndEinwilligung` und `ohneDaten` geprüft werden. */
+const CSP_PFADE = ['/', '/blog', '/blog/rueckbildung-1', '/404', '/about', '/admin/login',
+  '/de/blog/category/rueckbildung-tipps', '/fr/blog/rueckbildung-fr', '/he/blog/rueckbildung-he'];
+/** K1.6: Admin-Seiten (aus K3.2) mit Sitzung, ohne /admin/edit/<slug> (braucht einen Beitrag). */
+const CSP_ADMIN_PFADE = ['/admin', '/admin/posts', '/admin/new', '/admin/images', '/admin/authors',
+  '/admin/categories', '/admin/tags', '/admin/comments', '/admin/settings'];
+const HASH_QUELLE = /^'sha(256|384|512)-[A-Za-z0-9+/]+={0,2}'$/;
+const GOOGLE_IM_KOPF = /google|gstatic|doubleclick|G-[A-Z0-9]{4,}/i;
+/** K2.1: Hosts der Freigabe (Googles CSP-Leitfaden für den Google-Tag), unabhängig von src/lib/csp.ts notiert. */
+const GOOGLE_SKRIPT = ['https://www.googletagmanager.com'];
+const GOOGLE_VERBINDUNG = ['https://www.googletagmanager.com', 'https://*.google-analytics.com', 'https://*.google.com'];
+
+/** CSP-Hashquelle (mit Anführungszeichen) eines Skript-Textes, wie der Browser sie bildet. */
+function hashQuelle(text) {
+  return `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
+}
+
+/**
+ * K1.1: Die Antwort trägt genau einen Header Content-Security-Policy mit einer
+ * Richtlinie (fetch fasst doppelte Header mit ", " zusammen) und keinen
+ * Report-Only-Header. Gibt den Header zurück.
+ */
+function cspKopf(antwort, pfad = antwort.url) {
+  const kopf = antwort.headers.get('content-security-policy');
+  assert.ok(kopf, `k1.1: ${pfad} (Status ${antwort.status}) ohne Header Content-Security-Policy`);
+  assert.equal(antwort.headers.get('content-security-policy-report-only'), null, `k1.1: ${pfad} sendet Content-Security-Policy-Report-Only`);
+  assert.ok(!kopf.includes(','), `k1.1: ${pfad} sendet mehr als eine Richtlinie: ${kopf}`);
+  return kopf;
+}
+
+/** Richtlinie als Map Direktive -> Quellen; doppelte Direktiven unter `doppelt`. */
+function richtlinie(kopf) {
+  const direktiven = new Map();
+  const doppelt = [];
+  for (const teil of kopf.split(';')) {
+    const [name, ...quellen] = teil.trim().split(/\s+/).filter(Boolean);
+    if (!name) continue;
+    const n = name.toLowerCase();
+    if (direktiven.has(n)) doppelt.push(n);
+    else direktiven.set(n, quellen);
+  }
+  return { direktiven, doppelt };
+}
+
+/**
+ * K1.2 und K1.5: Befunde zur Richtlinie ohne Google-Freigabe. script-src (und
+ * script-src-elem) nur 'self' plus Hashes, script-src-attr fehlt oder 'none',
+ * object-src 'none', base-uri 'self'/'none', connect-src 'self', style-src
+ * genau 'self' 'unsafe-inline', font-src 'self' falls gesetzt, kein Google im
+ * ganzen Header. Die Freigabe (K2.1) folgt mit Meilenstein 2.
+ */
+function pruefeRichtlinie(kopf, { freigabe = false } = {}) {
+  const befunde = [];
+  // K2.1: mit Freigabe zusätzlich genau diese Hosts, sonst keinen.
+  const skriptHosts = freigabe ? GOOGLE_SKRIPT : [];
+  const { direktiven, doppelt } = richtlinie(kopf);
+  for (const n of doppelt) befunde.push(`${n} doppelt`);
+  const genau = (name, erlaubt) => {
+    const q = direktiven.get(name);
+    if (!q) return befunde.push(`${name} fehlt`);
+    if (q.length !== erlaubt.length || !erlaubt.every((e) => q.includes(e))) befunde.push(`${name} ist "${q.join(' ')}", erwartet "${erlaubt.join(' ')}"`);
+  };
+  const skriptQuellen = (name, pflicht) => {
+    const q = direktiven.get(name);
+    if (!q) { if (pflicht) befunde.push(`${name} fehlt`); return; }
+    if (!q.includes("'self'")) befunde.push(`${name} ohne 'self'`);
+    for (const quelle of q) {
+      if (quelle !== "'self'" && !HASH_QUELLE.test(quelle) && !skriptHosts.includes(quelle)) befunde.push(`${name} enthält ${quelle}`);
+    }
+    for (const host of skriptHosts) if (!q.includes(host)) befunde.push(`${name} ohne ${host} trotz Freigabe`);
+  };
+  skriptQuellen('script-src', true);
+  skriptQuellen('script-src-elem', false);
+  const attr = direktiven.get('script-src-attr');
+  if (attr && !(attr.length === 1 && attr[0] === "'none'")) befunde.push(`script-src-attr ist "${attr.join(' ')}"`);
+  genau('object-src', ["'none'"]);
+  const basis = direktiven.get('base-uri');
+  if (!basis || basis.length !== 1 || !["'self'", "'none'"].includes(basis[0])) befunde.push(`base-uri ist "${basis?.join(' ') ?? 'nicht gesetzt'}"`);
+  genau('connect-src', freigabe ? ["'self'", ...GOOGLE_VERBINDUNG] : ["'self'"]);
+  genau('style-src', ["'self'", "'unsafe-inline'"]);
+  for (const name of ['style-src-elem', 'style-src-attr']) {
+    for (const quelle of direktiven.get(name) ?? []) {
+      if (!/^'[a-z-]+'$/.test(quelle) && !HASH_QUELLE.test(quelle)) befunde.push(`${name} enthält ${quelle}`);
+    }
+  }
+  if (direktiven.has('font-src')) genau('font-src', ["'self'"]);
+  if (freigabe) {
+    // Google nur in script-src(-elem) und connect-src, die Mess-ID nie.
+    const id = kopf.match(/G-[A-Z0-9]{4,}/i);
+    if (id) befunde.push(`Header nennt die Mess-ID ${id[0]}`);
+    for (const [name, quellen] of direktiven) {
+      if (['script-src', 'script-src-elem', 'connect-src'].includes(name)) continue;
+      const google = quellen.join(' ').match(GOOGLE_IM_KOPF);
+      if (google) befunde.push(`${name} nennt ${google[0]}`);
+    }
+  } else {
+    const google = kopf.match(GOOGLE_IM_KOPF);
+    if (google) befunde.push(`Header nennt ${google[0]}`);
+  }
+  return befunde;
+}
+
+/** Eine gültige strenge Richtlinie für die Selbsttests, Hash aus einem Testtext berechnet. */
+function strengeTestRichtlinie(skript = 'console.log(1)') {
+  return ["object-src 'none'", "base-uri 'self'", "connect-src 'self'", `script-src 'self' ${hashQuelle(skript)}`, "style-src 'self' 'unsafe-inline'"].join('; ');
+}
+
+/** K1.2/K1.5 Selbsttest: jedes Fragment ergibt einen Befund, die strenge Richtlinie keinen. */
+function selbsttestRichtlinie() {
+  const gut = strengeTestRichtlinie();
+  assert.deepEqual(pruefeRichtlinie(gut), [], `k1.2: Selbsttest meldet die strenge Richtlinie: ${pruefeRichtlinie(gut)}`);
+  const ersetze = (name, neu) => gut.split('; ').map((d) => (d.startsWith(`${name} `) ? neu : d)).filter(Boolean).join('; ');
+  for (const [fall, kopf] of [
+    ["script-src 'self' 'unsafe-inline'", ersetze('script-src', "script-src 'self' 'unsafe-inline'")],
+    ['script-src *', ersetze('script-src', 'script-src *')],
+    ["script-src 'self' https:", ersetze('script-src', "script-src 'self' https:")],
+    ["script-src 'self' https://www.googletagmanager.com", ersetze('script-src', "script-src 'self' https://www.googletagmanager.com")],
+    ["connect-src 'self' https://*.google-analytics.com", ersetze('connect-src', "connect-src 'self' https://*.google-analytics.com")],
+    ['ohne object-src', ersetze('object-src', '')],
+    [`style-src mit ${FONT_CDN[0]}`, ersetze('style-src', `style-src 'self' 'unsafe-inline' https://${FONT_CDN[0]}`)],
+  ]) {
+    assert.ok(pruefeRichtlinie(kopf).length > 0, `k1.2: Selbsttest meldet ${fall} nicht`);
+  }
+  // K2.1: die Freigabe-Richtlinie besteht nur mit genau den Google-Hosts.
+  const frei = ersetze('script-src', `script-src 'self' ${hashQuelle('console.log(1)')} ${GOOGLE_SKRIPT.join(' ')}`)
+    .replace("connect-src 'self'", `connect-src 'self' ${GOOGLE_VERBINDUNG.join(' ')}`);
+  assert.deepEqual(pruefeRichtlinie(frei, { freigabe: true }), [], `k2.1: Selbsttest meldet die Freigabe-Richtlinie: ${pruefeRichtlinie(frei, { freigabe: true })}`);
+  assert.ok(pruefeRichtlinie(frei).length > 0, 'k2.1: Selbsttest: Google-Host ohne Freigabe nicht gemeldet');
+  for (const [fall, kopf] of [
+    ['Freigabe ohne Google-Hosts', gut],
+    ["Freigabe ohne 'self'", frei.replace("script-src 'self' ", 'script-src ')],
+    ['Mess-ID im Header', `${frei}; img-src G-E2ETEST`],
+    ['Google in style-src', frei.replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://www.googletagmanager.com")],
+    ['weiterer Host in script-src', frei.replace("script-src 'self'", "script-src 'self' https://cdn.example.org")],
+  ]) {
+    assert.ok(pruefeRichtlinie(kopf, { freigabe: true }).length > 0, `k2.1: Selbsttest meldet ${fall} nicht`);
+  }
+}
+
+/**
+ * K1.3: Befunde zu den Skripten einer Seite. Jedes ausführbare Inline-Skript
+ * ist per SHA-256 in script-src (bzw. script-src-elem) gedeckt, jedes
+ * <script src> hat die Herkunft SITE, JSON-LD parst, kein on<name>=-Attribut,
+ * keine javascript:-URL, und fremdeRessourcen (#1382 K3.7, auch <noscript>
+ * und preconnect/dns-prefetch) meldet nichts.
+ */
+function inlineSkripteGedeckt(html, kopf, SITE) {
+  const befunde = [];
+  const { direktiven } = richtlinie(kopf);
+  const quellen = direktiven.get('script-src-elem') ?? direktiven.get('script-src') ?? [];
+  for (const s of ausfuehrbareInlineSkripte(html)) {
+    const hash = hashQuelle(s.code);
+    if (!quellen.includes(hash)) befunde.push(`Inline-Skript ohne Hash in der Richtlinie: ${s.code.trim().slice(0, 60)}`);
+  }
+  for (const { attribute } of skriptElemente(html)) {
+    const src = attribute.match(/\ssrc\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (src && new URL(src, SITE).origin !== new URL(SITE).origin) befunde.push(`<script src> von fremder Herkunft: ${src}`);
+  }
+  for (const m of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { JSON.parse(m[1]); } catch { befunde.push(`JSON-LD parst nicht: ${m[1].slice(0, 60)}`); }
+  }
+  // Tags ohne den Inhalt von <script> und <style>, damit Code und CSS nicht zählen.
+  const ohneInhalt = html.replace(/(<(script|style)\b[^>]*>)[\s\S]*?(<\/\2>)/gi, '$1$3');
+  for (const m of ohneInhalt.matchAll(/<[a-z][a-z0-9-]*\b[^>]*>/gi)) {
+    const handler = m[0].match(/\son[a-z]+\s*=/i);
+    if (handler) befunde.push(`Inline-Handler ${handler[0].trim()} in ${m[0].slice(0, 80)}`);
+    if (/=\s*["']?\s*javascript:/i.test(m[0])) befunde.push(`javascript:-URL in ${m[0].slice(0, 80)}`);
+  }
+  for (const tag of fremdeRessourcen(html, SITE)) befunde.push(`fremde Ressource: ${tag}`);
+  return befunde;
+}
+
+/** K1.3 Selbsttest mit den vier Fragmenten aus dem Vertrag. */
+function selbsttestInline(SITE) {
+  const erlaubt = 'console.log(1)';
+  const kopf = strengeTestRichtlinie(erlaubt);
+  assert.deepEqual(inlineSkripteGedeckt(`<script>${erlaubt}</script><script type="application/ld+json">{"a":1}</script>`, kopf, SITE), [],
+    'k1.3: Selbsttest meldet ein gedecktes Skript');
+  for (const fragment of [
+    '<script>alert(1)</script>',
+    '<button onclick="x()">x</button>',
+    '<a href="javascript:x()">x</a>',
+    '<script src="//www.googletagmanager.com/gtag/js"></script>',
+  ]) {
+    assert.ok(inlineSkripteGedeckt(fragment, kopf, SITE).length > 0, `k1.3: Selbsttest erkennt ${fragment} nicht`);
+  }
+}
+
+/** K1.5: CSS-Teile einer Seite: <style>-Blöcke und style-Attribute (als Regel). */
+function cssTeile(html) {
+  const ent = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  const teile = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]);
+  const ohneInhalt = html.replace(/(<(script|style)\b[^>]*>)[\s\S]*?(<\/\2>)/gi, '$1$3');
+  for (const m of ohneInhalt.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) teile.push(`x{${ent(m[1] ?? m[2])}}`);
+  return teile;
+}
+
+/** K1.5: alles CSS der Seiten inklusive verlinkter Stylesheets gleicher Herkunft. */
+async function cssDerSeiten(seiten, SITE) {
+  const teile = [];
+  const links = new Set();
+  for (const html of Object.values(seiten)) {
+    teile.push(...cssTeile(html));
+    for (const m of html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi)) {
+      const href = m[0].match(/\shref=["']([^"']+)["']/i)?.[1];
+      if (href && new URL(href, SITE).origin === new URL(SITE).origin) links.add(new URL(href, SITE).href);
+    }
+  }
+  for (const href of links) {
+    const r = await fetch(href);
+    assert.equal(r.status, 200, `k1.5: Stylesheet ${href} ergab ${r.status}`);
+    teile.push(await r.text());
+  }
+  return teile.join('\n');
+}
+
+/** K1.5 Selbsttest: ein @import auf die Font-CDN in einem <style> fällt auf. */
+function selbsttestCssTeile(SITE) {
+  const fragment = `<style>@import "https://${FONT_CDN[0]}/css2?family=Inter";</style><p style="background:url(&quot;https://example.org/b.png&quot;)">x</p>`;
+  assert.equal(test_k2_6_cssOhneFremdeZiele(cssTeile(fragment).join('\n'), SITE).length, 2, 'k1.5: Selbsttest erkennt @import oder url() in style= nicht');
+}
+
+/**
+ * K1.6: Theme-Skript vor dem ersten Rendern. Sucht das Inline-Skript mit
+ * prefers-color-scheme, prüft Ort (im <head> vor dem ersten Stylesheet und
+ * <style>) und Art (klassisch, ohne type=module, async, defer, src) und führt
+ * es im Fake-DOM aus. `speicher`: Map oder 'wirft'. Gibt Befunde und die
+ * Klasse dark zurück.
+ */
+function themeVorRender(html, speicher, systemDunkel) {
+  const befunde = [];
+  const treffer = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].find((m) => m[2].includes('prefers-color-scheme') && !/data-consent/.test(m[1]));
+  if (!treffer) return { befunde: ['kein Theme-Skript'], dunkel: false };
+  const [ganz, attribute, code] = treffer;
+  const kopfEnde = html.search(/<\/head>/i);
+  if (kopfEnde < 0 || treffer.index > kopfEnde) befunde.push('Theme-Skript steht nicht im <head>');
+  if (/\stype\s*=\s*["']?module|\sasync\b|\sdefer\b|\ssrc\s*=/i.test(attribute)) befunde.push(`Theme-Skript ist nicht klassisch: ${ganz.slice(0, 60)}`);
+  for (const [name, muster] of [['Stylesheet', /<link\b[^>]*rel=["']?stylesheet/i], ['<style>', /<style\b/i]]) {
+    const pos = html.search(muster);
+    if (pos >= 0 && pos < treffer.index) befunde.push(`Theme-Skript steht nach dem ersten ${name}`);
+  }
+  const klassen = new Set();
+  const window = {
+    document: { documentElement: { classList: { add: (k) => klassen.add(k), remove: (k) => klassen.delete(k), contains: (k) => klassen.has(k) } } },
+    matchMedia: (abfrage) => ({ matches: systemDunkel && /prefers-color-scheme:\s*dark/.test(abfrage) }),
+  };
+  if (speicher === 'wirft') {
+    Object.defineProperty(window, 'localStorage', { get() { const e = new Error('The operation is insecure.'); e.name = 'SecurityError'; throw e; } });
+  } else {
+    window.localStorage = { getItem: (k) => (speicher.has(k) ? speicher.get(k) : null), setItem: (k, v) => speicher.set(k, String(v)) };
+  }
+  window.window = window;
+  try {
+    vm.runInContext(code, vm.createContext(window));
+  } catch (fehler) {
+    befunde.push(`Theme-Skript wirft: ${fehler.message}`);
+  }
+  return { befunde, dunkel: klassen.has('dark') };
+}
+
+/** K1.6: die fünf Fälle (gespeichert dunkel/hell, System dunkel, Speicher wirft) für eine Seite. */
+function pruefeThemeVorRender(html, pfad) {
+  for (const [speicher, system, erwartet, fall] of [
+    [new Map([['theme', 'dark']]), false, true, 'gespeichert dark'],
+    [new Map(), true, true, 'System dunkel ohne Speicherwert'],
+    [new Map([['theme', 'light']]), true, false, 'gespeichert light, System dunkel'],
+    ['wirft', true, false, 'Speicher wirft'],
+    [new Map(), false, false, 'nichts gespeichert, System hell'],
+  ]) {
+    const { befunde, dunkel } = themeVorRender(html, speicher, system);
+    assert.deepEqual(befunde, [], `k1.6: ${pfad} (${fall}): ${befunde.join('; ')}`);
+    assert.equal(dunkel, erwartet, `k1.6: ${pfad} (${fall}): Klasse dark ist ${dunkel}, erwartet ${erwartet}`);
+  }
+}
+
+/** K1.6 Selbsttest: Modul-Skript am Seitenende und ein werfendes Skript fallen auf. */
+function selbsttestTheme() {
+  const theme = "if (localStorage.getItem('theme') === 'dark' || matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.classList.add('dark');";
+  const amEnde = `<html><head><style>p{}</style></head><body><p>x</p><script type="module">${theme}</script></body></html>`;
+  const ende = themeVorRender(amEnde, new Map([['theme', 'dark']]), false);
+  assert.ok(ende.befunde.some((b) => /nicht im <head>/.test(b)) && ende.befunde.some((b) => /nicht klassisch/.test(b)),
+    `k1.6: Selbsttest erkennt das Modul-Skript am Seitenende nicht: ${ende.befunde}`);
+  const wirft = themeVorRender(`<html><head><script>${theme}</script><style>p{}</style></head></html>`, 'wirft', false);
+  assert.ok(wirft.befunde.some((b) => /wirft/.test(b)), 'k1.6: Selbsttest erkennt ein Theme-Skript nicht, das bei gesperrtem Speicher wirft');
+  const leer = themeVorRender('<html><head><script>/* prefers-color-scheme */</script></head></html>', new Map([['theme', 'dark']]), false);
+  assert.equal(leer.dunkel, false, 'k1.6: Selbsttest: ein Skript ohne Wirkung setzt dark');
+}
+
+/**
+ * K1.7: Alle ausführbaren Inline-Skripte einer öffentlichen Seite laufen im
+ * Fake-DOM ohne Ausnahme; #theme-toggle ist ein <button> mit aria-label oder
+ * Text, ein Klick schaltet dark um und schreibt theme, ein zweiter stellt den
+ * Ausgangszustand wieder her.
+ */
+function oeffentlicheBedienung(html, pfad) {
+  const knopf = html.match(/<button\b[^>]*\bid="theme-toggle"[^>]*>([\s\S]*?)<\/button>/)?.[0];
+  assert.ok(knopf, `k1.7: ${pfad} ohne <button id="theme-toggle">`);
+  const text = knopf.replace(/<svg\b[\s\S]*?<\/svg>/gi, '').replace(/<[^>]+>/g, '').trim();
+  assert.ok(/\saria-label="[^"]+"/.test(knopf) || text, `k1.7: ${pfad} Theme-Schalter ohne aria-label und ohne Text`);
+  const speicher = new Map();
+  let s;
+  try {
+    s = seiteImBrowser(html, speicher, new Map(), { alleSkripte: true, ohneSkriptErlaubt: true, pfad });
+  } catch (fehler) {
+    assert.fail(`k1.7: ein Inline-Skript von ${pfad} wirft beim Start: ${fehler.name}: ${fehler.message}`);
+  }
+  assert.ok(s.themeKnopf.lauscher.length > 0, `k1.7: ${pfad} registriert keinen Klick-Listener am Theme-Schalter`);
+  const vorher = s.klassen.has('dark');
+  s.themeKlick();
+  assert.equal(s.klassen.has('dark'), !vorher, `k1.7: ${pfad} erster Klick schaltet dark nicht um`);
+  assert.equal(speicher.get('theme'), vorher ? 'light' : 'dark', `k1.7: ${pfad} erster Klick speichert theme nicht`);
+  s.themeKlick();
+  assert.equal(s.klassen.has('dark'), vorher, `k1.7: ${pfad} zweiter Klick stellt den Ausgangszustand nicht her`);
+  assert.equal(speicher.get('theme'), vorher ? 'dark' : 'light', `k1.7: ${pfad} zweiter Klick speichert theme nicht`);
+}
+
+/**
+ * Meilenstein 1 für einen Lauf: Header, Richtlinie, Inline-Skripte, CSS und
+ * Theme über die neun Pfade; mit `adminKeks` zusätzlich das Theme-Skript der
+ * Admin-Seiten; mit `bedienung` K1.7 auf / und dem Beitrag.
+ */
+async function pruefeCspMeilenstein1(SITE, lauf, { adminKeks, bedienung = false, leere404 = [] } = {}) {
+  selbsttestRichtlinie();
+  selbsttestInline(SITE);
+  selbsttestCssTeile(SITE);
+  selbsttestTheme();
+  const seiten = {};
+  for (const pfad of CSP_PFADE) {
+    const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual' });
+    if (leere404.includes(pfad)) {
+      // Ohne Beiträge antworten Beitrags- und Sprachseiten 404 ohne Body
+      // (#1382, Entscheidung im Vertrag 1430): kein HTML, also kein Header nötig.
+      assert.equal(antwort.status, 404, `k1.1: ${lauf} ${pfad} ergab ${antwort.status}, erwartet 404 ohne Body`);
+      assert.equal(await antwort.text(), '', `k1.1: ${lauf} ${pfad} liefert 404 mit Body`);
+      continue;
+    }
+    const kopf = cspKopf(antwort, `${lauf} ${pfad}`);
+    const html = await antwort.text();
+    assert.ok(html.length > 0, `k1.1: ${lauf} ${pfad} ohne HTML`);
+    assert.doesNotMatch(html, /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy/i, `k1.1: ${lauf} ${pfad} hat eine <meta>-CSP`);
+    assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: false }), [], `k1.2: ${lauf} ${pfad}: Richtlinie ${kopf}`);
+    assert.deepEqual(inlineSkripteGedeckt(html, kopf, SITE), [], `k1.3: ${lauf} ${pfad}`);
+    pruefeThemeVorRender(html, `${lauf} ${pfad}`);
+    seiten[pfad] = html;
+  }
+  assert.deepEqual(test_k2_6_cssOhneFremdeZiele(await cssDerSeiten(seiten, SITE), SITE), [], `k1.5: ${lauf}: CSS der neun Seiten lädt von fremden Hosts`);
+  if (bedienung) {
+    for (const pfad of ['/', '/blog/rueckbildung-1']) oeffentlicheBedienung(seiten[pfad], pfad);
+  }
+  if (adminKeks) {
+    for (const pfad of CSP_ADMIN_PFADE) {
+      const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: { Cookie: adminKeks } });
+      assert.equal(antwort.status, 200, `k1.6: ${pfad} mit Sitzung ergab ${antwort.status}`);
+      cspKopf(antwort, `${lauf} ${pfad}`);
+      pruefeThemeVorRender(await antwort.text(), `${lauf} ${pfad}`);
+    }
+  }
+  return seiten;
+}
+
+// --- Karte 1492: Cache-Header einwilligungsabhängiger Seiten, frame-ancestors ---
+
+/** K1.2: Pfade, deren HTML und CSP mit Mess-ID vom Cookie anycms-consent abhängen. */
+const K1492_ABHAENGIG = ['/', '/blog', '/blog/rueckbildung-1', '/about', '/de/blog/category/rueckbildung-tipps', '/404'];
+/** K1.3: Beitragsseiten in Sprachen ohne Einwilligungstexte (#1382 K3.11). */
+const K1492_OHNE_TEXTE = ['/fr/blog/rueckbildung-fr', '/he/blog/rueckbildung-he'];
+const K1492_KEKSE = [null, 'granted', 'denied'];
+
+/** Abruf ohne Weiterleitung, mit optionalem Cookie-Header. */
+async function k1492Abruf(SITE, pfad, cookie) {
+  const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: cookie ? { Cookie: cookie } : {} });
+  await antwort.arrayBuffer();
+  return antwort;
+}
+
+/** Kopf als Liste (durch Komma getrennt, getrimmt, klein geschrieben). */
+function kopfEintraege(wert) {
+  return (wert ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+}
+
+/** Cookie-Header aus Admin-Sitzung und Einwilligung. */
+function k1492Keks(adminKeks, zustimmung) {
+  return [adminKeks, zustimmung ? `anycms-consent=${zustimmung}` : null].filter(Boolean).join('; ') || null;
+}
+
+/** K1.2: Befunde für eine einwilligungsabhängige Antwort. */
+function cacheAbhaengigBefunde(antwort) {
+  const befunde = [];
+  const cc = kopfEintraege(antwort.headers.get('cache-control'));
+  if (!cc.includes('private')) befunde.push(`Cache-Control ohne private: ${antwort.headers.get('cache-control')}`);
+  if (cc.includes('public') || cc.some((a) => a.startsWith('s-maxage'))) befunde.push(`Cache-Control mit public oder s-maxage: ${antwort.headers.get('cache-control')}`);
+  const cookie = kopfEintraege(antwort.headers.get('vary')).filter((e) => e === 'cookie').length;
+  if (cookie !== 1) befunde.push(`Vary nennt Cookie ${cookie}-mal: ${antwort.headers.get('vary')}`);
+  return befunde;
+}
+
+/** K1.3/K1.5: Befunde für eine Antwort, die cachebar bleiben soll. */
+function cacheUnabhaengigBefunde(antwort) {
+  const befunde = [];
+  if (kopfEintraege(antwort.headers.get('cache-control')).includes('private')) befunde.push(`Cache-Control mit private: ${antwort.headers.get('cache-control')}`);
+  if (kopfEintraege(antwort.headers.get('vary')).includes('cookie')) befunde.push(`Vary mit Cookie: ${antwort.headers.get('vary')}`);
+  return befunde;
+}
+
+/** Cache-Control und Vary einer Antwort, zum Vergleich mit und ohne Cookie. */
+function cacheKoepfe(antwort) {
+  return { cacheControl: antwort.headers.get('cache-control'), vary: antwort.headers.get('vary') };
+}
+
+/** K1.2: abhängige Seiten ohne Cookie, mit granted und mit denied nie im gemeinsamen Cache. */
+async function test_k1_2_cacheAbhaengig(SITE) {
+  for (const pfad of K1492_ABHAENGIG) {
+    for (const keks of K1492_KEKSE) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      const fall = `k1.2: ${pfad}, Cookie ${keks ?? 'keins'}`;
+      cspKopf(antwort, fall);
+      assert.deepEqual(cacheAbhaengigBefunde(antwort), [], fall);
+    }
+  }
+}
+
+/**
+ * K1.3: Seiten ohne Abhängigkeit bleiben cachebar: kein private, kein
+ * Vary: Cookie, mit und ohne anycms-consent=granted gleich. `adminKeks` geht
+ * bei jedem Abruf mit (Admin-Seiten mit Sitzung).
+ */
+async function test_k1_3_cacheUnabhaengig(SITE, lauf, pfade, adminKeks = null) {
+  for (const pfad of pfade) {
+    const ohne = await k1492Abruf(SITE, pfad, k1492Keks(adminKeks, null));
+    const mit = await k1492Abruf(SITE, pfad, k1492Keks(adminKeks, 'granted'));
+    const fall = `k1.3: ${lauf} ${pfad} (Status ${ohne.status})`;
+    assert.deepEqual(cacheUnabhaengigBefunde(ohne), [], `${fall} ohne Cookie`);
+    assert.deepEqual(cacheUnabhaengigBefunde(mit), [], `${fall} mit Cookie granted`);
+    assert.deepEqual(cacheKoepfe(mit), cacheKoepfe(ohne), `${fall}: Cache-Header hängen vom Cookie ab`);
+  }
+}
+
+/**
+ * K1.4: cacheKopfPrivat führt zusammen statt zu überschreiben (Quelle im
+ * Kindprozess, wie slugify in K2.7).
+ */
+function test_k1_4_cacheKopfPrivat() {
+  const faelle = [
+    [[null, null], { cacheControl: 'private', vary: 'Cookie' }],
+    [['public, max-age=60, no-store', 'Accept-Encoding'], { cacheControl: 'private, max-age=60, no-store', vary: 'Accept-Encoding, Cookie' }],
+    [['public, s-maxage=600, proxy-revalidate, no-cache', '*'], { cacheControl: 'private, no-cache', vary: '*' }],
+    [['private, max-age=60', 'Accept-Encoding, cookie'], { cacheControl: 'private, max-age=60', vary: 'Accept-Encoding, cookie' }],
+    [['max-age=3600', 'Origin'], { cacheControl: 'private, max-age=3600', vary: 'Origin, Cookie' }],
+  ];
+  const ergebnis = JSON.parse(tsAufruf(`import { cacheKopfPrivat } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify(${JSON.stringify(faelle.map(([e]) => e))}.map(([c, v]) => cacheKopfPrivat(c, v))));`));
+  for (const [i, [eingabe, erwartet]] of faelle.entries()) {
+    assert.deepEqual(ergebnis[i], erwartet, `k1.4: cacheKopfPrivat(${JSON.stringify(eingabe)})`);
+    // K1.7: nie no-store oder max-age=0 dazu, wenn die Eingabe keines trägt.
+    const ein = kopfEintraege(eingabe[0]);
+    for (const zusatz of ['no-store', 'max-age=0']) {
+      if (!ein.includes(zusatz)) assert.ok(!kopfEintraege(ergebnis[i].cacheControl).includes(zusatz), `k1.7: cacheKopfPrivat ergänzt ${zusatz}`);
+    }
+  }
+}
+
+/** K1.5: Antworten ohne HTML (Datei, Asset, Sitemap, RSS) bleiben unverändert cachebar. */
+async function test_k1_5_cacheGegenprobe(SITE) {
+  const start = await (await fetch(`${SITE}/`)).text();
+  const asset = start.match(/\s(?:src|href)="(\/_astro\/[^"]+)"/)?.[1];
+  assert.ok(asset, 'k1.5: / bindet kein /_astro/-Asset ein, Gegenprobe wäre leer');
+  for (const pfad of ['/favicon.svg', asset, '/sitemap.xml', '/rss.xml']) {
+    const ohne = await k1492Abruf(SITE, pfad, null);
+    const mit = await k1492Abruf(SITE, pfad, 'anycms-consent=granted');
+    assert.equal(ohne.status, 200, `k1.5: ${pfad} ergab ${ohne.status}`);
+    assert.deepEqual(cacheUnabhaengigBefunde(ohne), [], `k1.5: ${pfad} ohne Cookie`);
+    assert.deepEqual(cacheUnabhaengigBefunde(mit), [], `k1.5: ${pfad} mit Cookie granted`);
+    assert.deepEqual(cacheKoepfe(mit), cacheKoepfe(ohne), `k1.5: ${pfad}: Cache-Header hängen vom Cookie ab`);
+  }
+  const sitemap = await k1492Abruf(SITE, '/sitemap.xml', 'anycms-consent=granted');
+  assert.ok(kopfEintraege(sitemap.headers.get('cache-control')).includes('max-age=3600'), `k1.5: /sitemap.xml ohne max-age=3600: ${sitemap.headers.get('cache-control')}`);
+}
+
+/**
+ * K1.6: /gibt-es-nicht folgt derselben Regel (mit CSP wie K1.2 bzw. K1.3,
+ * ohne CSP unverändert), die Weiterleitung von /admin/posts ohne Sitzung
+ * sendet private, no-store (#1495 K3.6) und hängt nicht vom Cookie ab.
+ */
+async function test_k1_6_cacheUnbekannterPfad(SITE, lauf, abhaengig) {
+  const antworten = [];
+  for (const keks of K1492_KEKSE) {
+    const antwort = await k1492Abruf(SITE, '/gibt-es-nicht', k1492Keks(null, keks));
+    const fall = `k1.6: ${lauf} /gibt-es-nicht, Cookie ${keks ?? 'keins'}`;
+    assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status}`);
+    const mitCsp = antwort.headers.get('content-security-policy') !== null;
+    assert.deepEqual(mitCsp && abhaengig ? cacheAbhaengigBefunde(antwort) : cacheUnabhaengigBefunde(antwort), [], fall);
+    antworten.push(antwort);
+  }
+  if (!abhaengig) assert.deepEqual(cacheKoepfe(antworten[1]), cacheKoepfe(antworten[0]), `k1.6: ${lauf} /gibt-es-nicht: Cache-Header hängen vom Cookie ab`);
+  const weiter = [];
+  for (const keks of [null, 'granted']) {
+    const antwort = await k1492Abruf(SITE, '/admin/posts', k1492Keks(null, keks));
+    assert.equal(antwort.status, 302, `k1.6: ${lauf} /admin/posts ohne Sitzung ergab ${antwort.status}`);
+    assert.equal(antwort.headers.get('location'), '/admin/login', `k1.6: ${lauf} /admin/posts leitet auf ${antwort.headers.get('location')}`);
+    assert.deepEqual(keinSpeicherBefunde(antwort), [], `k1.6: ${lauf} Weiterleitung /admin/posts, Cookie ${keks ?? 'keins'} (private, no-store seit #1495)`);
+    weiter.push(antwort);
+  }
+  assert.deepEqual(cacheKoepfe(weiter[1]), cacheKoepfe(weiter[0]), `k1.6: ${lauf} Weiterleitung /admin/posts hängt vom Cookie ab`);
+}
+
+/** K1.7: kein no-store und kein max-age=0 auf den abhängigen Seiten (bfcache, #1430 K5.3). */
+async function test_k1_7_keinNoStore(SITE) {
+  for (const pfad of K1492_ABHAENGIG) {
+    for (const keks of K1492_KEKSE) {
+      const cc = kopfEintraege((await k1492Abruf(SITE, pfad, k1492Keks(null, keks))).headers.get('cache-control'));
+      assert.ok(!cc.includes('no-store') && !cc.includes('max-age=0'), `k1.7: ${pfad}, Cookie ${keks ?? 'keins'}: Cache-Control ${cc.join(', ')}`);
+    }
+  }
+}
+
+/**
+ * K2.1/K2.2 Selbsttest: connect-src mit Freigabe ist genau 'self' plus die
+ * Leitfaden-Liste (GA4 ohne Ads). Der alte Host *.analytics.google.com,
+ * Ads-Hosts und eine fehlende *.google.com fallen auf.
+ */
+function selbsttest_k2_2_verbindungLeitfaden() {
+  assert.ok(GOOGLE_VERBINDUNG.includes('https://*.google.com'), 'k2.2: GOOGLE_VERBINDUNG ohne https://*.google.com');
+  assert.ok(!GOOGLE_VERBINDUNG.includes('https://*.analytics.google.com'), 'k2.2: GOOGLE_VERBINDUNG enthält https://*.analytics.google.com');
+  const frei = strengeTestRichtlinie()
+    .replace("script-src 'self'", `script-src 'self' ${GOOGLE_SKRIPT.join(' ')}`)
+    .replace("connect-src 'self'", `connect-src 'self' ${GOOGLE_VERBINDUNG.join(' ')}`);
+  assert.deepEqual(pruefeRichtlinie(frei, { freigabe: true }), [], `k2.2: Selbsttest meldet die Leitfaden-Liste: ${pruefeRichtlinie(frei, { freigabe: true })}`);
+  for (const [fall, kopf] of [
+    ['*.analytics.google.com zusätzlich', frei.replace("connect-src 'self'", "connect-src 'self' https://*.analytics.google.com")],
+    ['Ads-Host doubleclick', frei.replace("connect-src 'self'", "connect-src 'self' https://*.g.doubleclick.net")],
+    ['ohne *.google.com', frei.replace(' https://*.google.com', '')],
+  ]) {
+    assert.ok(pruefeRichtlinie(kopf, { freigabe: true }).length > 0, `k2.2: Selbsttest meldet ${fall} nicht`);
+  }
+}
+
+/** K2.2: img-src bleibt auch mit Einwilligung ungesetzt (Bilder in Beiträgen). */
+async function test_k2_2_ohneImgSrc(SITE) {
+  selbsttest_k2_2_verbindungLeitfaden();
+  for (const pfad of ['/', '/blog/rueckbildung-1']) {
+    for (const keks of K1492_KEKSE) {
+      const kopf = cspKopf(await k1492Abruf(SITE, pfad, k1492Keks(null, keks)), `k2.2 ${pfad}`);
+      assert.ok(!richtlinie(kopf).direktiven.has('img-src'), `k2.2: ${pfad}, Cookie ${keks ?? 'keins'}: img-src gesetzt: ${kopf}`);
+    }
+  }
+}
+
+/**
+ * K3.1–K3.3: Befunde zu frame-ancestors. Genau eine Direktive mit genau einem
+ * Wert: 'none' unter /admin, sonst 'self'.
+ */
+function pruefeFrameAncestors(kopf, { admin = false } = {}) {
+  const befunde = [];
+  const anzahl = kopf.split(';').filter((teil) => teil.trim().split(/\s+/)[0]?.toLowerCase() === 'frame-ancestors').length;
+  if (anzahl === 0) return ['frame-ancestors fehlt'];
+  if (anzahl > 1) befunde.push(`frame-ancestors ${anzahl}-mal`);
+  const quellen = richtlinie(kopf).direktiven.get('frame-ancestors');
+  const erwartet = admin ? "'none'" : "'self'";
+  if (quellen.length !== 1 || quellen[0] !== erwartet) befunde.push(`frame-ancestors ist "${quellen.join(' ')}", erwartet ${erwartet}`);
+  return befunde;
+}
+
+/** K3.3 Selbsttest: falsche Werte fallen auf, die richtigen nicht. */
+function selbsttest_k3_3_frameAncestors() {
+  const basis = strengeTestRichtlinie();
+  assert.deepEqual(pruefeFrameAncestors(`${basis}; frame-ancestors 'self'`), [], "k3.3: Selbsttest meldet 'self' öffentlich");
+  assert.deepEqual(pruefeFrameAncestors(`${basis}; frame-ancestors 'none'`, { admin: true }), [], "k3.3: Selbsttest meldet 'none' unter Admin");
+  for (const [fall, kopf, admin] of [
+    ['frame-ancestors *', `${basis}; frame-ancestors *`, false],
+    ['frame-ancestors https:', `${basis}; frame-ancestors https:`, false],
+    ['fehlende Direktive', basis, false],
+    ['doppelte Direktive', `${basis}; frame-ancestors 'self'; frame-ancestors 'self'`, false],
+    ["'self' auf einem Admin-Pfad", `${basis}; frame-ancestors 'self'`, true],
+    ["'self' 'none' unter Admin", `${basis}; frame-ancestors 'self' 'none'`, true],
+  ]) {
+    assert.equal(pruefeFrameAncestors(kopf, { admin }).length, 1, `k3.3: Selbsttest meldet ${fall} nicht genau einmal`);
+  }
+}
+
+/** K3.1: öffentliche Seiten tragen genau frame-ancestors 'self', bei jedem Cookie-Stand. */
+async function test_k3_1_frameAncestors(SITE, lauf) {
+  selbsttest_k3_3_frameAncestors();
+  const pfade = [...CSP_PFADE.filter((p) => p !== '/admin/login'), '/gibt-es-nicht'];
+  let geprueft = 0;
+  for (const pfad of pfade) {
+    for (const keks of K1492_KEKSE) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      const kopf = antwort.headers.get('content-security-policy');
+      const fall = `k3.1: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      // Ohne Beiträge antworten Beitragsseiten 404 ohne Body und ohne CSP (#1430).
+      if (!kopf) { assert.equal(antwort.status, 404, `${fall}: Status ${antwort.status} ohne CSP`); continue; }
+      assert.deepEqual(pruefeFrameAncestors(kopf), [], `${fall}: ${kopf}`);
+      geprueft++;
+    }
+  }
+  assert.ok(geprueft >= 5 * K1492_KEKSE.length, `k3.1: ${lauf}: nur ${geprueft} Antworten mit CSP geprüft`);
+}
+
+/** K3.2: /admin/login und Admin-Seiten mit Sitzung tragen genau frame-ancestors 'none'. */
+async function test_k3_2_frameAncestorsAdmin(SITE, lauf, adminKeks = null) {
+  const faelle = [['/admin/login', null]];
+  if (adminKeks) for (const pfad of ['/admin', '/admin/posts', '/admin/new', '/admin/settings']) faelle.push([pfad, adminKeks]);
+  for (const [pfad, sitzung] of faelle) {
+    for (const keks of K1492_KEKSE) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(sitzung, keks));
+      const fall = `k3.2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+      const kopf = cspKopf(antwort, fall);
+      assert.deepEqual(pruefeFrameAncestors(kopf, { admin: true }), [], `${fall}: ${kopf}`);
+    }
+  }
+}
+
+// --- Karte 1493: Admin-Erkennung nach Pfadsegment ------------------------------
+
+/** K1.2: Admin-Pfade, die ohne Sitzung auf den Login führen. */
+const K1493_ADMIN_PFADE = ['/admin', '/admin/', '/admin/posts', '/admin/new', '/admin/settings', '/admin/logout',
+  '/admin/edit/gibt-es-nicht', '/admin?x=1', '/admin/posts?x=1'];
+/** K1.4: abweichende Schreibweisen von Admin-Pfaden (roh gesendet, fetch würde ./ auflösen). */
+const K1493_SCHREIBWEISEN = ['/ADMIN', '/Admin/posts', '/admin/POSTS', '/%61dmin/posts', '/admin%2Fposts',
+  '//admin/posts', '/admin//posts', '/admin/./posts'];
+/** K2: öffentliche Pfade, die nur mit "admin" anfangen. */
+const K1493_OEFFENTLICH = ['/administrator-faq', '/admins', '/admin-hilfe'];
+const K1493_ADMIN_MARKUP = /Admin Dashboard|href="\/admin\/(posts|logout|settings|authors)"/;
+
+/**
+ * GET mit unverändertem Pfad und optionalem Cookie, mit Status, Location, CSP
+ * und Text. Bricht eine Antwort mitten im Body ab (vor #1493 bei
+ * /%61dmin/posts: 200, dann Renderfehler), schlägt der Abruf fehl statt die
+ * Suite anzuhalten; die Grenze ist nur ein Schutz gegen Hängen, kein Messwert.
+ */
+function k1493RohAbruf(SITE, pfad, cookie) {
+  const { hostname, port } = new URL(SITE);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname, port, path: pfad, method: 'GET', headers: cookie ? { Cookie: cookie } : {} }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => resolve({
+        status: res.statusCode, ort: res.headers.location ?? null, csp: res.headers['content-security-policy'] ?? null, text,
+      }));
+      res.on('error', reject);
+    });
+    req.setTimeout(30000, () => req.destroy(new Error(`${pfad}: Antwort hängt (Abbruch nach Renderfehler?)`)));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * K1.1/K1.4: normalisierterPfad und istAdminPfad aus csp.ts, eine Regel für
+ * Session-Prüfung und CSP (Quelle im Kindprozess, wie test_k1_4_cacheKopfPrivat).
+ */
+async function test_1493_k1_1_eineRegel() {
+  const faelle = [
+    ['/admin', true], ['/admin/', true], ['/admin/posts', true], ['/ADMIN', true], ['/Admin/posts', true],
+    ['/%61dmin/posts', true], ['/%2561dmin/posts', true], ['/admin%2Fposts', true], ['//admin/posts', true],
+    ['/admin//posts', true], ['/admin/./posts', true], ['/x/../admin/posts', true], ['/%5Cadmin/posts', true],
+    ['/administrator-faq', false], ['/admins', false], ['/admin-hilfe', false], ['/admins/', false],
+    ['/', false], ['/blog/admin', false], ['/admin/%E0%A4%A', true], ['/%E0%A4%A', false],
+  ];
+  const ergebnis = JSON.parse(tsAufruf(`import { istAdminPfad, normalisierterPfad } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify(${JSON.stringify(faelle.map(([p]) => p))}.map((p) => [normalisierterPfad(p), istAdminPfad(normalisierterPfad(p))])));`));
+  for (const [i, [pfad, admin]] of faelle.entries()) {
+    assert.equal(ergebnis[i][1], admin, `1493 k1.1: ${pfad} (normalisiert ${ergebnis[i][0]}) ist ${admin ? 'kein' : 'ein'} Admin-Pfad`);
+  }
+  // Die Login-Ausnahme vergleicht genau: nur so normalisierte Varianten treffen sie.
+  const login = JSON.parse(tsAufruf(`import { normalisierterPfad } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify(['/admin/login', '//admin/login', '/admin/login/', '/ADMIN/LOGIN'].map(normalisierterPfad)));`));
+  assert.deepEqual(login, ['/admin/login', '/admin/login', '/admin/login/', '/ADMIN/LOGIN'], '1493 k1.1: normalisierterPfad für Login-Varianten');
+  const quelle = await readFile(path.resolve('src/middleware.ts'), 'utf8');
+  assert.doesNotMatch(quelle, /startsWith\('\/admin/, '1493 k1.1: middleware.ts prüft Admin-Pfade weiter per Präfix');
+  assert.match(quelle, /istAdminPfad\(/, '1493 k1.1: middleware.ts nutzt istAdminPfad nicht');
+}
+
+/** K1.2: ohne Sitzung (ohne Cookie und mit granted) 302 auf /admin/login. */
+async function test_1493_k1_2_adminOhneSitzung(SITE, lauf) {
+  for (const pfad of K1493_ADMIN_PFADE) {
+    for (const keks of [null, 'granted']) {
+      const fall = `1493 k1.2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      let antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      if (pfad === '/admin/') {
+        // trailingSlash 'never': Astros Router antwortet vor der Middleware mit
+        // 301 auf /admin (astro.config.mjs liegt außerhalb der Dateigrenze);
+        // der nächste Sprung muss dann der Login sein (Vertrag v002, K1.2).
+        assert.equal(antwort.status, 301, `${fall} ergab ${antwort.status}`);
+        assert.equal(antwort.ort, '/admin', `${fall} leitet auf ${antwort.ort}`);
+        antwort = await k1493RohAbruf(SITE, antwort.ort, k1492Keks(null, keks));
+      }
+      assert.equal(antwort.status, 302, `${fall} ergab ${antwort.status}`);
+      assert.equal(antwort.ort, '/admin/login', `${fall} leitet auf ${antwort.ort}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Markup in der Weiterleitung`);
+    }
+  }
+}
+
+/** K1.3: mit Sitzung 200, Login-Seite mit Formular, erfundene Sitzung wie keine. */
+async function test_1493_k1_3_adminMitSitzung(SITE, lauf, adminKeks) {
+  for (const pfad of ['/admin', '/admin/posts', '/admin/new', '/admin/settings']) {
+    const antwort = await k1493RohAbruf(SITE, pfad, adminKeks);
+    assert.equal(antwort.status, 200, `1493 k1.3: ${lauf} ${pfad} mit Sitzung ergab ${antwort.status} (${antwort.ort})`);
+    assert.match(antwort.text, K1493_ADMIN_MARKUP, `1493 k1.3: ${lauf} ${pfad} mit Sitzung ohne Admin-Oberfläche`);
+  }
+  const login = await k1493RohAbruf(SITE, '/admin/login', null);
+  assert.equal(login.status, 200, `1493 k1.3: ${lauf} /admin/login ohne Sitzung ergab ${login.status}`);
+  assert.match(login.text, /<form\b[^>]*method="POST"/i, `1493 k1.3: ${lauf} /admin/login ohne Formular`);
+  assert.match(login.text, /<input\b[^>]*type="password"/, `1493 k1.3: ${lauf} /admin/login ohne Passwortfeld`);
+  assert.match(login.text, /<button\b[^>]*type="submit"/, `1493 k1.3: ${lauf} /admin/login ohne Absende-Knopf`);
+  const erfunden = await k1493RohAbruf(SITE, '/admin/posts', 'admin-session=ungueltig');
+  assert.equal(erfunden.status, 302, `1493 k1.3: ${lauf} /admin/posts mit erfundener Sitzung ergab ${erfunden.status}`);
+  assert.equal(erfunden.ort, '/admin/login', `1493 k1.3: ${lauf} /admin/posts mit erfundener Sitzung leitet auf ${erfunden.ort}`);
+}
+
+/**
+ * K1.4: Schreibweisen öffnen keine Admin-Seite ohne Sitzung (302 auf den Login
+ * oder 404, nie 200 oder 5xx, nie Admin-Markup); kaputte Kodierung kein 5xx.
+ */
+async function test_1493_k1_4_adminSchreibweisen(SITE, lauf) {
+  for (const pfad of K1493_SCHREIBWEISEN) {
+    for (const keks of [null, 'granted']) {
+      const fall = `1493 k1.4: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      assert.ok(antwort.status === 404 || (antwort.status === 302 && antwort.ort === '/admin/login'),
+        `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Markup ohne Sitzung`);
+      // Ein 404 unter einem Admin-Segment rendert Astro auf dem Admin-Pfad: dann 'none'.
+      if (antwort.csp) assert.deepEqual(pruefeFrameAncestors(antwort.csp, { admin: true }), [], `${fall}: ${antwort.csp}`);
+    }
+  }
+  const kaputt = await k1493RohAbruf(SITE, '/admin/%E0%A4%A', null);
+  assert.ok(kaputt.status < 500, `1493 k1.4: ${lauf} /admin/%E0%A4%A ergab ${kaputt.status}`);
+  assert.doesNotMatch(kaputt.text, K1493_ADMIN_MARKUP, `1493 k1.4: ${lauf} /admin/%E0%A4%A mit Admin-Markup`);
+}
+
+/**
+ * K1.4, Runde 2 (Befund data-security): Pfade, die erst nach dem Dekodieren
+ * und Auflösen von `..` das Admin-Segment verlieren oder die Login-Seite
+ * treffen. Astro dekodiert anders als die Middleware; die Regel muss deshalb
+ * auf jeder Stufe Admin erkennen (fail-closed).
+ */
+const K1493_PUNKT_PFADE = ['/admin/edit/..%2flogin', '/admin/edit/..%2f..%2fposts', '/admin/edit/%2e%2e%2flogin',
+  '/%61dmin/posts%E0%A4%A'];
+
+/** K1.4, Runde 2: istAdminPfad fail-closed auf jeder Dekodierstufe, Login-Ausnahme nur auf dem Rohpfad. */
+async function test_1493_k1_4_failClosedRegel() {
+  const faelle = [
+    ['/admin/edit/..%2flogin', true], ['/admin/edit/..%2f..%2fposts', true], ['/admin/edit/%2e%2e%2flogin', true],
+    ['/%61dmin/posts%E0%A4%A', true], ['/blog/..%2fadmin/posts', true], ['/%2561dmin/posts', true],
+    ['/%25252525252561dmin', true], ['/admin-tipps', false], ['/adminx', false], ['/blog/%E0%A4%A', false],
+    ['/administrator-faq', false], ['/admins', false], ['/admin-hilfe', false],
+  ];
+  const login = ['/admin/login', '/admin/edit/..%2flogin', '/admin/edit/%2e%2e%2flogin', '//admin/login', '/ADMIN/LOGIN',
+    '/admin/%6Cogin', '/admin/login/'];
+  const ergebnis = JSON.parse(tsAufruf(`import { istAdminPfad, istLoginAusnahme } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify({ admin: ${JSON.stringify(faelle.map(([p]) => p))}.map(istAdminPfad),
+      login: ${JSON.stringify(login)}.map(istLoginAusnahme) }));`));
+  for (const [i, [pfad, admin]] of faelle.entries()) {
+    assert.equal(ergebnis.admin[i], admin, `1493 k1.4 Runde 2: istAdminPfad(${pfad}) ist ${ergebnis.admin[i]}, erwartet ${admin}`);
+  }
+  assert.deepEqual(ergebnis.login, login.map((p) => p === '/admin/login'), `1493 k1.4 Runde 2: Login-Ausnahme nur für den Rohpfad /admin/login: ${JSON.stringify(ergebnis.login)}`);
+  const quelle = await readFile(path.resolve('src/middleware.ts'), 'utf8');
+  assert.match(quelle, /istLoginAusnahme\(/, '1493 k1.4 Runde 2: middleware.ts prüft die Login-Ausnahme nicht über istLoginAusnahme');
+  assert.doesNotMatch(quelle, /!==\s*'\/admin\/login'/, '1493 k1.4 Runde 2: middleware.ts vergleicht die Login-Ausnahme selbst');
+}
+
+/**
+ * K1.4, Runde 2: ohne Sitzung nie 200 mit Admin-Markup. Antwort 302 auf den
+ * Login (die Middleware antwortet vor der Seite, deren Frontmatter also keine
+ * Datei liest) oder 404; der CSP-Header trägt frame-ancestors 'none' und
+ * keinen Google-Host, auch mit granted. Ausnahme: ungültige Kodierung, siehe unten.
+ */
+async function test_1493_k1_4_punktSegmente(SITE, lauf) {
+  for (const pfad of K1493_PUNKT_PFADE) {
+    for (const keks of [null, 'granted']) {
+      const fall = `1493 k1.4 Runde 2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      let gueltig = true;
+      try { decodeURI(pfad); } catch { gueltig = false; }
+      if (!gueltig) {
+        // Ungültige Kodierung (/%61dmin/posts%E0%A4%A): Astro 7.4 antwortet vor
+        // Middleware und Routing mit 400 (rejectInvalidEncoding; der Node-Adapter
+        // schreibt "Bad request."), ohne Seite und ohne CSP. Kein anderer
+        // Ausgang ist hier erlaubt.
+        assert.equal(antwort.status, 400, `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+        assert.equal(antwort.ort, null, `${fall} mit Location ${antwort.ort}`);
+        assert.doesNotMatch(antwort.text, /<(html|body|form|input)\b/i, `${fall}: 400 mit Seite: ${antwort.text.slice(0, 200)}`);
+        assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Markup ohne Sitzung`);
+        if (antwort.csp) assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `${fall}: Google im CSP-Header: ${antwort.csp}`);
+        continue;
+      }
+      assert.ok(antwort.status === 404 || (antwort.status === 302 && antwort.ort === '/admin/login'),
+        `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Markup ohne Sitzung`);
+      assert.ok(antwort.csp, `${fall} ohne CSP-Header`);
+      assert.deepEqual(pruefeFrameAncestors(antwort.csp, { admin: true }), [], `${fall}: ${antwort.csp}`);
+      assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `${fall}: Google im CSP-Header: ${antwort.csp}`);
+    }
+  }
+}
+
+/** K2.1, Runde 2: /admin-tipps und /adminx sind öffentlich wie /administrator-faq (404, kein Login, CSP 'self'). */
+async function test_1493_k2_1_weitereOeffentliche(SITE, lauf, adminKeks = null) {
+  for (const pfad of ['/admin-tipps', '/adminx']) {
+    for (const { keks, sitzung } of k1493Faelle(adminKeks)) {
+      const fall = `1493 k2.1 Runde 2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}${sitzung ? ', mit Sitzung' : ''}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(sitzung, keks));
+      assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+      assert.equal(antwort.ort, null, `${fall} mit Location ${antwort.ort}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Seite statt öffentlicher Seite`);
+      assert.ok(antwort.csp, `${fall} ohne CSP-Header`);
+      assert.deepEqual(pruefeFrameAncestors(antwort.csp), [], `${fall}: ${antwort.csp}`);
+    }
+  }
+}
+
+/** K1.5: Varianten der Login-Seite leiten genau einmal auf /admin/login, ohne Schleife. */
+async function test_1493_k1_5_loginOhneSchleife(SITE, lauf) {
+  const login = await k1493RohAbruf(SITE, '/admin/login', null);
+  assert.equal(login.status, 200, `1493 k1.5: ${lauf} /admin/login ohne Sitzung ergab ${login.status} ${login.ort ?? ''}`);
+  for (const start of ['/admin/login/', '/ADMIN/LOGIN']) {
+    const kette = [];
+    let pfad = start;
+    for (let abruf = 0; abruf < 4; abruf++) {
+      assert.ok(!kette.some((k) => k.pfad === pfad), `1493 k1.5: ${lauf} Schleife ab ${start}: ${JSON.stringify(kette)}`);
+      const antwort = await k1493RohAbruf(SITE, pfad, null);
+      kette.push({ pfad, status: antwort.status, ort: antwort.ort });
+      if (antwort.status < 300 || antwort.status >= 400) break;
+      pfad = antwort.ort;
+    }
+    assert.ok(kette.length - 1 <= 3, `1493 k1.5: ${lauf} mehr als drei Sprünge ab ${start}: ${JSON.stringify(kette)}`);
+    assert.equal(kette.length, 2, `1493 k1.5: ${lauf} ${start} leitet nicht genau einmal um: ${JSON.stringify(kette)}`);
+    assert.equal(kette[0].ort, '/admin/login', `1493 k1.5: ${lauf} ${start} leitet auf ${kette[0].ort}`);
+    assert.equal(kette[1].status, 200, `1493 k1.5: ${lauf} Ziel von ${start} ergab ${kette[1].status}`);
+  }
+}
+
+/** K1.6: Admin-Seiten ohne Einwilligungsabfrage und ohne Google, auch mit granted. */
+async function test_1493_k1_6_adminOhneEinwilligung(SITE, lauf, adminKeks = null) {
+  const faelle = [['/admin/login', null]];
+  if (adminKeks) faelle.push(['/admin/posts', adminKeks], ['/admin/new', adminKeks]);
+  for (const [pfad, sitzung] of faelle) {
+    const fall = `1493 k1.6: ${lauf} ${pfad}${sitzung ? ' mit Sitzung' : ''}, Cookie granted`;
+    const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(sitzung, 'granted'));
+    assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+    assert.ok(antwort.csp, `${fall} ohne CSP`);
+    assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `${fall}: Google im CSP-Header: ${antwort.csp}`);
+    assert.doesNotMatch(antwort.text, /<script\b[^>]*\bdata-ga-frei=/, `${fall}: Google-Freigabe auf einer Admin-Seite`);
+    if (pfad === '/admin/login') {
+      // login.astro nutzt BaseLayout, CookieConsent rendert dort mit Mess-ID
+      // die Abfrage wie vor dieser Karte (außerhalb der Dateigrenze, Vertrag
+      // v002 K1.6); Pflicht ist hier: keine Freigabe, kein Google im Header.
+      continue;
+    }
+    assert.doesNotMatch(antwort.text, /data-consent data-ga-id/, `${fall}: Einwilligungsabfrage auf einer Admin-Seite`);
+  }
+}
+
+/** Cookie-Stände für K2: ohne, granted, denied; in `ohneDaten` dazu mit Admin-Sitzung. */
+function k1493Faelle(adminKeks) {
+  const faelle = K1492_KEKSE.map((keks) => ({ keks, sitzung: null }));
+  if (adminKeks) for (const keks of K1492_KEKSE) faelle.push({ keks, sitzung: adminKeks });
+  return faelle;
+}
+
+/**
+ * K2.1: /administrator-faq, /admins und /admin-hilfe werden nicht umgeleitet.
+ * Status 404: die Vorlage hat unter diesen Pfaden keine Seite, also rendert
+ * [...slug].astro die 404-Seite mit BaseLayout.
+ */
+async function test_1493_k2_1_oeffentlichAdminAehnlich(SITE, lauf, adminKeks = null) {
+  for (const pfad of K1493_OEFFENTLICH) {
+    for (const { keks, sitzung } of k1493Faelle(adminKeks)) {
+      const fall = `1493 k2.1: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}${sitzung ? ', mit Sitzung' : ''}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(sitzung, keks));
+      assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+      assert.equal(antwort.ort, null, `${fall} mit Location ${antwort.ort}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `${fall}: Admin-Seite statt öffentlicher Seite`);
+    }
+  }
+  for (const pfad of ['/administrator-faq?next=/admin', '/admin-hilfe/', '/admins/']) {
+    const fall = `1493 k2.1: ${lauf} ${pfad}`;
+    const antwort = await k1493RohAbruf(SITE, pfad, null);
+    assert.notEqual(antwort.ort, '/admin/login', `${fall} leitet auf den Login`);
+    if (antwort.status >= 300 && antwort.status < 400) {
+      // trailingSlash 'never': erlaubt ist nur derselbe Pfad ohne Schrägstrich.
+      assert.equal(antwort.ort, pfad.replace(/\/$/, ''), `${fall} leitet auf ${antwort.ort}`);
+    } else {
+      assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status}`);
+    }
+  }
+}
+
+/** K2.2: genau eine CSP mit genau frame-ancestors 'self' (öffentlich, nicht Admin). */
+async function test_1493_k2_2_oeffentlicheCsp(SITE, lauf, adminKeks = null) {
+  for (const pfad of K1493_OEFFENTLICH) {
+    for (const { keks, sitzung } of k1493Faelle(adminKeks)) {
+      const fall = `1493 k2.2: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}${sitzung ? ', mit Sitzung' : ''}`;
+      const kopf = cspKopf(await k1492Abruf(SITE, pfad, k1492Keks(sitzung, keks)), fall);
+      assert.deepEqual(pruefeFrameAncestors(kopf), [], `${fall}: ${kopf}`);
+    }
+  }
+}
+
+/**
+ * K2.3: Einwilligungslogik wie auf /404. Mit Mess-ID (`mitMessId`) gibt granted
+ * Google frei, ohne Cookie und denied nicht, die Abfrage steht im Text; ohne
+ * Mess-ID nie Google und keine Abfrage.
+ */
+async function test_1493_k2_3_oeffentlicheEinwilligung(SITE, lauf, mitMessId) {
+  for (const pfad of ['/404', ...K1493_OEFFENTLICH]) {
+    for (const keks of K1492_KEKSE) {
+      const fall = `1493 k2.3: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      assert.ok(antwort.csp, `${fall} ohne CSP`);
+      const freigabe = mitMessId && keks === 'granted';
+      assert.deepEqual(pruefeRichtlinie(antwort.csp, { freigabe }), [], `${fall}: ${antwort.csp}`);
+      if (mitMessId) {
+        assert.ok(antwort.text.includes('data-consent data-ga-id="G-E2ETEST"'), `${fall}: Einwilligungsabfrage fehlt`);
+      } else {
+        assert.doesNotMatch(antwort.text, /data-ga-id|googletagmanager/, `${fall}: Abfrage oder Google-Skript ohne Mess-ID`);
+      }
+    }
+  }
+}
+
+/** K2.4: Cache-Header wie /404 (#1492 K1.2 mit Mess-ID, K1.3 ohne). */
+async function test_1493_k2_4_oeffentlicherCache(SITE, lauf, mitMessId) {
+  for (const pfad of K1493_OEFFENTLICH) {
+    const antworten = [];
+    for (const keks of K1492_KEKSE) {
+      const fall = `1493 k2.4: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      assert.deepEqual(mitMessId ? cacheAbhaengigBefunde(antwort) : cacheUnabhaengigBefunde(antwort), [], fall);
+      antworten.push(antwort);
+    }
+    if (!mitMessId) assert.deepEqual(cacheKoepfe(antworten[1]), cacheKoepfe(antworten[0]), `1493 k2.4: ${lauf} ${pfad}: Cache-Header hängen vom Cookie ab`);
+  }
+}
+
+/** K2.5: der Besucher sieht die öffentliche 404-Seite, nicht den Admin-Login. */
+async function test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, lauf, mitMessId, adminKeks = null) {
+  for (const pfad of K1493_OEFFENTLICH) {
+    for (const { keks, sitzung } of k1493Faelle(adminKeks)) {
+      const fall = `1493 k2.5: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'}${sitzung ? ', mit Sitzung' : ''}`;
+      const { text } = await k1493RohAbruf(SITE, pfad, k1492Keks(sitzung, keks));
+      assert.match(text, /<h1\b[^>]*>\s*404\s*<\/h1>/, `${fall}: <h1> mit 404 fehlt`);
+      for (const ziel of ['/', '/blog', '/about']) assert.ok(text.includes(`href="${ziel}"`), `${fall}: Link href="${ziel}" fehlt`);
+      if (mitMessId) assert.match(text, /<button\b[^>]*\bdata-consent-open\b/, `${fall}: Knopf data-consent-open fehlt`);
+      assert.match(text, /<meta name="robots" content="[^"]*noindex/, `${fall}: robots ohne noindex`);
+      assert.doesNotMatch(text, /type="password"/, `${fall}: Passwortfeld`);
+      assert.doesNotMatch(text, /<form\b[^>]*(method="POST"|action="\/admin\/login")/i, `${fall}: Login-Formular`);
+      assert.doesNotMatch(text, K1493_ADMIN_MARKUP, `${fall}: Admin-Dashboard oder Admin-Navigation`);
+    }
+  }
+}
+
+/** K2.6: der Banner auf /administrator-faq ist bedienbar wie auf /404 (Fake-DOM). */
+async function test_1493_k2_6_einwilligungBedienbar(SITE) {
+  for (const pfad of ['/404', '/administrator-faq']) {
+    const fall = `1493 k2.6: ${pfad}`;
+    const { text: html } = await k1493RohAbruf(SITE, pfad, null);
+    // Erster Besuch: Banner sichtbar; Ablehnen speichert denied, schließt, lädt nichts.
+    let speicher = new Map();
+    let dose = new Map();
+    let s = seiteImBrowser(html, speicher, dose, { pfad });
+    assert.equal(s.banner.hidden, false, `${fall}: ohne gespeicherte Wahl kein Banner`);
+    s.klick('data-consent-choice', 'denied');
+    assert.equal(s.banner.hidden, true, `${fall}: denied schließt den Banner nicht`);
+    assert.equal(speicher.get('anycms-consent'), 'denied', `${fall}: denied nicht gespeichert`);
+    assert.equal(s.eingefuegt.length, 0, `${fall}: denied lädt gtag.js`);
+    // Gespeicherte Wahl: Banner bleibt zu, data-consent-open öffnet ihn wieder.
+    s = seiteImBrowser(html, speicher, dose, { pfad });
+    assert.equal(s.banner.hidden, true, `${fall}: Banner trotz gespeicherter Wahl`);
+    s.klick('data-consent-open');
+    assert.equal(s.banner.hidden, false, `${fall}: data-consent-open öffnet den Banner nicht`);
+    // Zustimmen speichert granted und schließt.
+    speicher = new Map();
+    dose = new Map();
+    s = seiteImBrowser(html, speicher, dose, { pfad });
+    s.klick('data-consent-choice', 'granted');
+    assert.equal(s.banner.hidden, true, `${fall}: granted schließt den Banner nicht`);
+    assert.equal(speicher.get('anycms-consent'), 'granted', `${fall}: granted nicht gespeichert`);
+    s = seiteImBrowser(html, speicher, dose, { pfad });
+    assert.equal(s.banner.hidden, true, `${fall}: Banner trotz gespeicherter Zustimmung`);
+  }
+}
+
+// --- Karte 1430, Meilenstein 3: Admin ohne Inline-Handler --------------------
+
+/** K3.4: Titel und Autorname, die aus einem Attribut oder JSON-Block ausbrechen wollen. */
+const BOESER_NAME = "O'Brien </script><script>alert(1)</script>";
+
+/**
+ * K3.5: Befunde für data-action-Werte im HTML, die in keinem der Skripte der
+ * Seite als Zeichenkette vorkommen (der Knopf hätte keine Wirkung).
+ * `skripte`: Texte der Inline-Skripte und der eingebundenen Skripte.
+ */
+function aktionenVerdrahtet(html, skripte) {
+  const befunde = [];
+  const werte = new Set([...html.matchAll(/\sdata-(?:dblclick-)?action="([^"]+)"/g)].map((m) => m[1]));
+  for (const wert of werte) {
+    if (!skripte.some((s) => s.includes(`'${wert}'`) || s.includes(`"${wert}"`) || s.includes(`\`${wert}\``))) {
+      befunde.push(`data-action="${wert}" ohne Skript, das ihn auswertet`);
+    }
+  }
+  return befunde;
+}
+
+/** K3.5 Selbsttest: ein verwaister Wert fällt auf, ein verdrahteter nicht. */
+function selbsttestAktionenVerdrahtet() {
+  const html = '<button type="button" data-action="deletePost">x</button>';
+  assert.deepEqual(aktionenVerdrahtet(html, ["switch(a){case 'deletePost':}"]), [], 'k3.5: Selbsttest meldet einen verdrahteten Wert');
+  assert.equal(aktionenVerdrahtet(html, ["switch(a){case 'editPost':}"]).length, 1, 'k3.5: Selbsttest erkennt den verwaisten Wert nicht');
+}
+
+/**
+ * K3.6: Befunde zur Tastaturbedienung. Jedes Element mit data-action ist
+ * <button>, <a href>, <input>, <select> oder <summary>, hat sichtbaren Text
+ * oder aria-label; jeder dieser <button> hat type, submit nur im <form>.
+ * Kein data-astro-reload, kein data-astro-transition.
+ */
+function aktionenTastaturbedienbar(html) {
+  const befunde = [];
+  const ohneInhalt = html.replace(/(<(script|style)\b[^>]*>)[\s\S]*?(<\/\2>)/gi, '$1$3');
+  for (const m of ohneInhalt.matchAll(/<([a-z][a-z0-9-]*)\b([^>]*\sdata-action="[^"]*"[^>]*)>/gi)) {
+    const [tag, name, attribute] = [m[0], m[1].toLowerCase(), m[2]];
+    const erlaubt = name === 'button' || name === 'input' || name === 'select' || name === 'summary' || (name === 'a' && /\shref=/.test(attribute));
+    if (!erlaubt) befunde.push(`<${name}> mit data-action ist per Tastatur nicht bedienbar: ${tag.slice(0, 80)}`);
+    if (name === 'button') {
+      const typ = attribute.match(/\stype="([^"]*)"/)?.[1];
+      if (!typ) befunde.push(`<button> ohne type: ${tag.slice(0, 80)}`);
+      if (typ === 'submit') {
+        const davor = ohneInhalt.slice(0, m.index);
+        if (davor.lastIndexOf('<form') <= davor.lastIndexOf('</form')) befunde.push(`type="submit" außerhalb eines <form>: ${tag.slice(0, 80)}`);
+      }
+    }
+    if (!/\saria-label="[^"]+"/.test(attribute) && name !== 'input' && name !== 'select') {
+      const ende = ohneInhalt.indexOf(`</${name}>`, m.index);
+      const inhalt = ende > 0 ? ohneInhalt.slice(m.index + tag.length, ende) : '';
+      const text = inhalt.replace(/<svg\b[\s\S]*?<\/svg>/gi, '').replace(/<[^>]+>/g, '').trim();
+      if (!text) befunde.push(`ohne sichtbaren Text und ohne aria-label: ${tag.slice(0, 80)}`);
+    }
+  }
+  if (/\sdata-astro-reload\b|\sdata-astro-transition/.test(ohneInhalt)) befunde.push('data-astro-reload oder data-astro-transition im Admin-HTML');
+  return befunde;
+}
+
+/** K3.6 Selbsttest mit den Fällen aus dem Vertrag. */
+function selbsttestTastatur() {
+  assert.deepEqual(aktionenTastaturbedienbar('<button type="button" data-action="deletePost">Delete</button>'), [], 'k3.6: Selbsttest meldet einen guten Knopf');
+  for (const fragment of [
+    '<div data-action="deletePost">Delete</div>',
+    '<span data-action="switchTab">Tab</span>',
+    '<button type="button" data-action="close"><svg><path/></svg></button>',
+    '<form><button data-action="save">Save</button></form>',
+  ]) {
+    assert.ok(aktionenTastaturbedienbar(fragment).length > 0, `k3.6: Selbsttest erkennt ${fragment} nicht`);
+  }
+}
+
+/**
+ * Meilenstein 3 im Lauf `ohneDaten`: die zehn Admin-Seiten aus K3.2 mit
+ * Sitzung, mit und ohne Cookie anycms-consent=granted. Header nach K1.2,
+ * HTML nach K1.3, Theme-Skript (K1.6), Verdrahtung (K3.5), Tastatur (K3.6)
+ * und der böse Titel bzw. Autorname (K3.4).
+ */
+async function pruefeAdminMeilenstein3(SITE, adminKeks, slug) {
+  selbsttestAktionenVerdrahtet();
+  selbsttestTastatur();
+  selbsttestSkriptElemente();
+  const pfade = ['/admin', '/admin/posts', '/admin/new', `/admin/edit/${slug}`, '/admin/images', '/admin/authors',
+    '/admin/categories', '/admin/tags', '/admin/comments', '/admin/settings'];
+  const skriptCache = new Map();
+  for (const pfad of pfade) {
+    for (const zustimmung of [false, true]) {
+      const Cookie = zustimmung ? `${adminKeks}; anycms-consent=granted` : adminKeks;
+      const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: { Cookie } });
+      const fall = `${pfad}${zustimmung ? ' mit Cookie granted' : ''}`;
+      assert.equal(antwort.status, 200, `k3.2: ${fall} ergab ${antwort.status}`);
+      const kopf = cspKopf(antwort, `k3.2 ${fall}`);
+      const html = await antwort.text();
+      assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: false }), [], `k3.2: ${fall}: ${kopf}`);
+      assert.deepEqual(inlineSkripteGedeckt(html, kopf, SITE), [], `k3.2: ${fall}`);
+      if (zustimmung) continue;
+      pruefeThemeVorRender(html, `k1.6 ${pfad}`);
+      // K3.5: Inline-Skripte und eingebundene Skripte gleicher Herkunft, einzeln abgerufen.
+      const skripte = ausfuehrbareInlineSkripte(html).map((s) => s.code);
+      for (const m of html.matchAll(/<script\b[^>]*\ssrc="([^"]+)"/g)) {
+        const url = new URL(m[1], SITE);
+        if (url.origin !== SITE) continue;
+        if (!skriptCache.has(url.href)) skriptCache.set(url.href, await (await fetch(url)).text());
+        skripte.push(skriptCache.get(url.href));
+      }
+      assert.deepEqual(aktionenVerdrahtet(html, skripte), [], `k3.5: ${pfad}`);
+      assert.deepEqual(aktionenTastaturbedienbar(html), [], `k3.6: ${pfad}`);
+      // K3.4: kein ausführbares eingeschleustes Skript (auf allen Seiten, über
+      // skriptElemente in inlineSkripteGedeckt oben), auf /admin/posts und
+      // /admin/authors auch kein <script>alert(1) im Text: Name nur maskiert.
+      assert.ok(!ausfuehrbareInlineSkripte(html).some((s) => s.code.includes('alert(1)')), `k3.4: ${pfad} führt alert(1) aus Titel oder Autorname aus`);
+      if (pfad === '/admin/posts' || pfad === '/admin/authors') {
+        assert.doesNotMatch(html, /<script>alert\(1\)/, `k3.4: ${pfad} enthält <script>alert(1) aus Titel oder Autorname`);
+      }
+      if (pfad === '/admin/posts') {
+        const knopf = html.match(/<button\b[^>]*data-action="deletePost"[^>]*>/)?.[0] ?? '';
+        const titel = datensatz(knopf).title ?? '';
+        assert.doesNotMatch(titel, /[<>]/, `k3.4: /admin/posts: Titel unmaskiert im data-Attribut: ${titel}`);
+        // Das Skript dekodiert mit decodeURIComponent; das Ergebnis ist der Titel, nicht doppelt maskiert.
+        assert.match(knopf, /data-title="[^"]*"/, 'k3.4: /admin/posts: Lösch-Knopf ohne data-title');
+        assert.equal(decodeURIComponent(titel), BOESER_NAME, 'k3.4: Lösch-Dialog bekäme den Titel nicht unverändert (doppelt maskiert)');
+      }
+      if (pfad === '/admin/authors') {
+        const block = html.match(/<script type="application\/json" id="authors-data">([\s\S]*?)<\/script>/)?.[1];
+        assert.ok(block, 'k3.4: /admin/authors ohne JSON-Block authors-data');
+        assert.doesNotMatch(block, /</, 'k3.4: JSON-Block enthält ein unmaskiertes <');
+        assert.ok(JSON.parse(block).some((a) => a.name === BOESER_NAME), 'k3.4: Autorname im JSON-Block nicht unverändert lesbar');
+      }
+    }
+  }
+}
+
+/**
+ * Karte 1430, Meilenstein 2, K2.1 und K2.2: Tabellentest über die neun Pfade
+ * aus K1.1 je Cookie-Wert. Google steht nur bei `granted` auf den
+ * `freiePfade` im Header, und data-ga-frei im HTML läuft genau mit dem Header
+ * gleich. Dazu liefert seitenSprache(pfad, locale) dasselbe wie <html lang>.
+ * `granted%3Bx%3D1` kommt bei Astro dekodiert als `granted;x=1` an.
+ */
+async function pruefeFreigabeTabelle(SITE, lauf, { freiePfade, leere404 = [], cwd = process.cwd(), env = process.env }) {
+  const KEKSE = [null, 'denied', 'GRANTED', 'granted%3Bx%3D1', 'granted'];
+  const pfade = CSP_PFADE.filter((p) => !leere404.includes(p));
+  const sprachen = JSON.parse(tsAufruf(`import { seitenSprache } from ${JSON.stringify(path.resolve('src/config/i18n.ts'))};
+    import { SITE_CONFIG } from ${JSON.stringify(path.resolve('src/data/site-config.ts'))};
+    console.log(JSON.stringify(${JSON.stringify(pfade)}.map((p) => seitenSprache(p, SITE_CONFIG.locale))));`, { cwd, env }));
+  for (const [i, pfad] of pfade.entries()) {
+    for (const keks of KEKSE) {
+      const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual', headers: keks ? { Cookie: `anycms-consent=${keks}` } : {} });
+      const kopf = cspKopf(antwort, `${lauf} ${pfad} (Cookie ${keks})`);
+      const html = await antwort.text();
+      const erwartet = keks === 'granted' && freiePfade.includes(pfad);
+      const fall = `${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: erwartet }), [], `k2.1: ${fall}: ${kopf}`);
+      assert.doesNotMatch(kopf, /G-E2ETEST/i, `k2.1: ${fall}: Header nennt die Mess-ID`);
+      assert.deepEqual(inlineSkripteGedeckt(html, kopf, SITE), [], `k2.1: ${fall}: Inline-Skripte nicht gedeckt`);
+      const htmlFrei = /<script data-consent\b[^>]*\sdata-ga-frei\b/.test(html);
+      assert.equal(htmlFrei, /googletagmanager/.test(kopf), `k2.2: ${fall}: Header und data-ga-frei laufen auseinander`);
+      assert.equal(htmlFrei, erwartet, `k2.2: ${fall}: data-ga-frei ist ${htmlFrei}, erwartet ${erwartet}`);
+      if (keks === null) {
+        const lang = html.match(/<html[^>]*\blang="([^"]*)"/)?.[1];
+        assert.equal(sprachen[i], lang, `k2.2: ${lauf} ${pfad}: seitenSprache ${sprachen[i]}, <html lang="${lang}">`);
+      }
+    }
+  }
+}
+
+/** K2.3 Selbsttest: ein Spiegel mit domain= und einer, der bei werfendem Speicher granted setzt, fallen auf. */
+function selbsttestKeksSpiegel(html) {
+  assert.deepEqual(keksSpiegelBefunde(html), [], `k2.3: ${keksSpiegelBefunde(html).join('; ')}`);
+  const mitDomain = html.replace("'; path=/; max-age=31536000", "'; domain=.example.de; path=/; max-age=31536000");
+  assert.notEqual(mitDomain, html, 'k2.3: Selbsttest findet die Cookie-Zeile im Skript nicht');
+  assert.ok(keksSpiegelBefunde(mitDomain).length > 0, 'k2.3: Selbsttest meldet domain= nicht');
+  const immerGranted = html.replace("if (stand === 'granted' || stand === 'denied') {", "stand = 'granted'; if (true) {");
+  assert.notEqual(immerGranted, html, 'k2.3: Selbsttest findet die Bedingung im Skript nicht');
+  assert.ok(keksSpiegelBefunde(immerGranted).some((b) => /werfend/.test(b)), 'k2.3: Selbsttest meldet granted bei werfendem Speicher nicht');
+}
+
+/** Legt einen Temp-Ordner mit public/data/i18n/translations.json (oder ohne) an. */
+async function mitUebersetzungen(inhalt) {
+  const ordner = await mkdtemp(path.join(tmpdir(), 'anycms-astro-i18n-'));
+  if (inhalt !== undefined) {
+    await mkdir(path.join(ordner, 'public/data/i18n'), { recursive: true });
+    await writeFile(path.join(ordner, 'public/data/i18n/translations.json'), inhalt);
+  }
+  return ordner;
+}
+
+const VOLL_FR = {
+  title: 'Statistiques',
+  text: 'Avec votre accord, ce site utilise Google Analytics (cookies _ga et _ga_{id}, 2 ans).',
+  accept: 'Autoriser',
+  decline: 'Refuser',
+  settings: 'Paramètres des cookies',
+};
+
+/**
+ * K3.3: getConsentTexts liefert nur für DE und EN (auch de-AT) Texte, sonst
+ * null, auch ohne Sprache; Teil-Overrides und kaputtes JSON zählen nicht.
+ * Aufruf der Quelle im Kindprozess, cwd ist ein Temp-Ordner.
+ */
+async function pruefeConsentTexte() {
+  const i18n = JSON.stringify(path.resolve('src/config/i18n.ts'));
+  const aufruf = (cwd) => JSON.parse(tsAufruf(`import { getConsentTexts } from ${i18n};
+    const t = (l) => { const r = getConsentTexts(l, 'G-X'); return r && { title: r.title, text: r.text }; };
+    console.log(JSON.stringify({ fr: t('fr'), he: t('he'), deAT: t('de-AT'), en: t('en'), undef: t(undefined), leer: t('') }));`, { cwd }));
+  const faelle = {
+    'ohne Datei': undefined,
+    'ungültiges JSON': '{"fr": {"consent": ',
+    'Teil-Override': JSON.stringify({ fr: { consent: { title: 'Statistiques' } }, de: { consent: { title: 'Nur Titel' } } }),
+    'vollständig': JSON.stringify({ fr: { consent: VOLL_FR } }),
+  };
+  for (const [fall, inhalt] of Object.entries(faelle)) {
+    const ordner = await mitUebersetzungen(inhalt);
+    try {
+      const r = aufruf(ordner);
+      assert.equal(r.he, null, `k3.3 (${fall}): he hat Texte`);
+      assert.equal(r.undef, null, `k3.3 (${fall}): ohne Sprache gibt es Texte`);
+      assert.equal(r.leer, null, `k3.3 (${fall}): leere Sprache gibt Texte`);
+      assert.equal(r.deAT?.title, 'Statistik', `k3.3 (${fall}): de-AT nutzt nicht die eingebauten deutschen Texte`);
+      assert.equal(r.en?.title, 'Statistics', `k3.3 (${fall}): en ohne englische Texte`);
+      for (const t of [r.deAT, r.en]) {
+        assert.match(t.text, /_ga\b/, `k3.3 (${fall}): eingebauter Text ohne _ga`);
+        assert.match(t.text, /_ga_X\b/, `k3.3 (${fall}): eingebauter Text ohne _ga_<ID>`);
+        assert.match(t.text, /2 (Jahre|years)/, `k3.3 (${fall}): eingebauter Text ohne Speicherdauer`);
+      }
+      if (fall === 'vollständig') {
+        assert.equal(r.fr?.title, 'Statistiques', 'k3.3: vollständiger fr-Override wird nicht genutzt');
+        assert.match(r.fr.text, /_ga_X\b/, 'k3.3: {id} im eigenen Text nicht ersetzt');
+      } else {
+        assert.equal(r.fr, null, `k3.3 (${fall}): fr hat Texte`);
+      }
+    } finally {
+      await rm(ordner, { recursive: true, force: true });
+    }
+  }
+  const quelle = await readFile(path.resolve('src/config/i18n.ts'), 'utf8');
+  assert.doesNotMatch(quelle, /English is the fallback/, 'k3.3: i18n.ts beschreibt noch einen englischen Rückfall');
+}
+
+/**
+ * K6.1 und K6.2: Build-Warnung, wenn eine Mess-ID auf eine Seitensprache ohne
+ * Einwilligungstexte trifft. Ruft die Prüflogik aus i18n.ts und den Hook der
+ * Integration aus der echten astro.config.mjs in Kindprozessen auf.
+ */
+async function buildWarnung() {
+  const i18n = JSON.stringify(path.resolve('src/config/i18n.ts'));
+  const konfig = JSON.stringify(path.resolve('astro.config.mjs'));
+  const posts = await mkdtemp(path.join(tmpdir(), 'anycms-astro-posts-'));
+  const ordner = [];
+  try {
+    // Temp-postsDir: fr mit Datei, he leer, authors ist keine Sprache.
+    await mkdir(path.join(posts, 'fr'));
+    await writeFile(path.join(posts, 'fr', 'a.md'), '# a');
+    await mkdir(path.join(posts, 'he'));
+    await mkdir(path.join(posts, 'authors'));
+    await writeFile(path.join(posts, 'authors', 'x.json'), '{}');
+
+    // --- K6.1 ---
+    for (const [fall, inhalt] of [['ohne Override', undefined], ['mit fr-Override', JSON.stringify({ fr: { consent: VOLL_FR } })]]) {
+      const cwd = await mitUebersetzungen(inhalt);
+      ordner.push(cwd);
+      const r = JSON.parse(tsAufruf(`import { seitenSprachen, fehlendeEinwilligungssprachen as f } from ${i18n};
+        console.log(JSON.stringify({
+          es: seitenSprachen('es_ES', undefined),
+          deAT: seitenSprachen('de-AT', ${JSON.stringify(posts)}).sort(),
+          fehltOrdner: seitenSprachen('en_US', ${JSON.stringify(path.join(posts, 'gibt-es-nicht'))}),
+          ohneId: f('', ['es']),
+          deutschEnglisch: f('G-X', ['de-AT', 'en']),
+          liste: f('G-X', ['fr', 'es', 'fr', 'de', 'he']),
+        }));`, { cwd }));
+      assert.deepEqual(r.es, ['es'], `k6.1 (${fall}): seitenSprachen('es_ES')`);
+      assert.deepEqual(r.deAT, ['de', 'fr'], `k6.1 (${fall}): leerer Ordner he/ oder authors/ zählt als Sprache: ${r.deAT}`);
+      assert.deepEqual(r.fehltOrdner, ['en'], `k6.1 (${fall}): ohne postsDir nicht nur die Basissprache`);
+      assert.deepEqual(r.ohneId, [], `k6.1 (${fall}): ohne Mess-ID nicht leer`);
+      assert.deepEqual(r.deutschEnglisch, [], `k6.1 (${fall}): de-AT/en gelten als fehlend`);
+      assert.deepEqual(r.liste, fall === 'ohne Override' ? ['es', 'fr', 'he'] : ['es', 'he'], `k6.1 (${fall}): Liste ${r.liste}`);
+    }
+
+    // --- K6.2: Hook aus astro.config.mjs mit aufzeichnendem Logger ---
+    const hook = async ({ locale, gaId, postsDir }) => {
+      const cwd = await mkdtemp(path.join(tmpdir(), 'anycms-astro-config-'));
+      ordner.push(cwd);
+      await mkdir(path.join(cwd, 'public/data/settings'), { recursive: true });
+      await writeFile(path.join(cwd, 'public/data/settings/site-config.json'), JSON.stringify({ locale }));
+      const env = { ...process.env };
+      for (const k of ['PUBLIC_GA_MEASUREMENT_ID', 'POSTS_DIR', 'SITE_URL']) delete env[k];
+      if (gaId) env.PUBLIC_GA_MEASUREMENT_ID = gaId;
+      if (postsDir) env.POSTS_DIR = postsDir;
+      return JSON.parse(tsAufruf(`const konfig = (await import(${konfig})).default;
+        const integration = konfig.integrations.find((i) => i.name === 'anycms-consent');
+        const warn = [];
+        const logger = { warn: (m) => warn.push(m), info() {}, debug() {}, error() {} };
+        await integration.hooks['astro:build:done']({ logger });
+        console.log(JSON.stringify({ warn, exitCode: process.exitCode ?? null }));`, { cwd, env }).split('\n').at(-1));
+    };
+    const sprachliste = (meldung) => meldung.match(/for: ([^.]*)\./)?.[1];
+    const nurEnDe = await mkdtemp(path.join(tmpdir(), 'anycms-astro-posts-'));
+    ordner.push(nurEnDe);
+    for (const lang of ['en', 'de']) {
+      await mkdir(path.join(nurEnDe, lang));
+      await writeFile(path.join(nurEnDe, lang, 'a.md'), '# a');
+    }
+    const frHe = await mkdtemp(path.join(tmpdir(), 'anycms-astro-posts-'));
+    ordner.push(frHe);
+    for (const lang of ['fr', 'he']) {
+      await mkdir(path.join(frHe, lang));
+      await writeFile(path.join(frHe, lang, 'a.md'), '# a');
+    }
+    const a = await hook({ locale: 'es_ES', gaId: 'G-E2ETEST' });
+    const b = await hook({ locale: 'en_US', gaId: 'G-E2ETEST', postsDir: frHe });
+    const c = await hook({ locale: 'es_ES' });
+    const d = await hook({ locale: 'de_DE', gaId: 'G-E2ETEST', postsDir: nurEnDe });
+    for (const [fall, r, liste] of [['a', a, 'es'], ['b', b, 'fr, he']]) {
+      assert.equal(r.warn.length, 1, `k6.2 (${fall}): ${r.warn.length} Warnungen statt einer`);
+      assert.equal(sprachliste(r.warn[0]), liste, `k6.2 (${fall}): Sprachliste in "${r.warn[0]}"`);
+      assert.ok(!r.warn[0].includes('\n'), `k6.2 (${fall}): Meldung ist mehrzeilig`);
+      assert.match(r.warn[0], /PUBLIC_GA_MEASUREMENT_ID/, `k6.2 (${fall}): Meldung nennt PUBLIC_GA_MEASUREMENT_ID nicht`);
+      assert.match(r.warn[0], /analytics stays off/i, `k6.2 (${fall}): Meldung nennt die Wirkung nicht`);
+      assert.match(r.warn[0], /README/, `k6.2 (${fall}): Meldung ohne Verweis auf die README`);
+      assert.match(r.warn[0], /translations\.json/, `k6.2 (${fall}): Meldung ohne Abhilfe`);
+    }
+    for (const [fall, r] of [['c', c], ['d', d]]) {
+      assert.deepEqual(r.warn, [], `k6.2 (${fall}): Warnung ohne Anlass: ${r.warn}`);
+    }
+    for (const [fall, r] of [['a', a], ['b', b], ['c', c], ['d', d]]) {
+      assert.equal(r.exitCode, null, `k6.2 (${fall}): process.exitCode gesetzt`);
+    }
+    console.log('E2E Build-Warnung bestanden: seitenSprachen und fehlendeEinwilligungssprachen, Hook anycms-consent warnt einzeilig mit der Sprachliste (es; fr, he) und schweigt ohne Mess-ID oder mit DE/EN, ohne Exit-Code');
+  } finally {
+    await rm(posts, { recursive: true, force: true });
+    for (const o of ordner) await rm(o, { recursive: true, force: true });
+  }
+}
+
+// --- Karte 1495: /page/[page] serverseitig, script-src nur www, no-store unter /admin und /api ---
+
+/** K1.3: Seitenzahlen, die im Lauf seitenLauf1495 (16 Beiträge, zwei Seiten) 404 ergeben. */
+const K1495_SEITEN_404 = ['/page/0', '/page/1', '/page/-1', '/page/02', '/page/2.5', '/page/abc', '/page/3'];
+
+/** K1.2: /blog verlinkt Seite 2, Seite 2 zeigt den 16. Beitrag, nicht den ersten, und keine Seite 3. */
+async function test_1495_k1_2_seiteZwei(SITE) {
+  const blog = await fetch(`${SITE}/blog`, { redirect: 'manual' });
+  assert.equal(blog.status, 200, `1495 k1.2: /blog ergab ${blog.status}`);
+  assert.match(await blog.text(), /href="\/page\/2"/, '1495 k1.2: /blog verlinkt nicht auf /page/2');
+  const antwort = await fetch(`${SITE}/page/2`, { redirect: 'manual' });
+  const html = await antwort.text();
+  assert.equal(antwort.status, 200, `1495 k1.2: /page/2 ergab ${antwort.status}`);
+  assert.ok(html.includes('Seitentest 01'), '1495 k1.2: /page/2 zeigt „Seitentest 01“ nicht (Laufzeit-Beiträge fehlen)');
+  assert.ok(!html.includes('Seitentest 16'), '1495 k1.2: /page/2 zeigt „Seitentest 16“ (Beiträge von Seite 1)');
+  assert.match(html, /href="\/blog"/, '1495 k1.2: /page/2 ohne Link zurück auf /blog');
+  assert.doesNotMatch(html, /href="\/page\/3"/, '1495 k1.2: /page/2 verlinkt eine Seite 3, die es nicht gibt');
+}
+
+/** K1.3: nicht kanonische oder fehlende Seitenzahlen antworten 404, nie 200, nie 5xx, nie leere Liste. */
+async function test_1495_k1_3_seitenGrenzen(SITE, lauf, pfade) {
+  for (const pfad of pfade) {
+    const antwort = await fetch(`${SITE}${pfad}`, { redirect: 'manual' });
+    const text = await antwort.text();
+    const fall = `1495 k1.3: ${lauf} ${pfad}`;
+    assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status}, erwartet 404`);
+    assert.ok(!text.includes('No posts on this page.'), `${fall}: leere Liste statt 404-Seite`);
+    assert.ok(!/\bNaN\b/.test(text), `${fall}: NaN im Text`);
+  }
+}
+
+/** K1.4: /page/2 trägt bei jedem Cookie-Stand genau eine erzwingende CSP mit frame-ancestors 'self'. */
+async function test_1495_k1_4_seiteCsp(SITE) {
+  for (const keks of K1492_KEKSE) {
+    const fall = `1495 k1.4: /page/2, Cookie ${keks ?? 'keins'}`;
+    const antwort = await k1492Abruf(SITE, '/page/2', k1492Keks(null, keks));
+    assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+    const kopf = cspKopf(antwort, fall);
+    assert.deepEqual(pruefeFrameAncestors(kopf), [], `${fall}: ${kopf}`);
+    assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: keks === 'granted' }), [], `${fall}: ${kopf}`);
+  }
+}
+
+/**
+ * K1.5: mit Mess-ID hängt /page/2 vom Cookie ab (private, Vary: Cookie, kein
+ * no-store, kein max-age=0); ohne Mess-ID ist die 404 von /page/2 cachebar und
+ * mit und ohne granted gleich.
+ */
+async function test_1495_k1_5_seiteCache(SITE, lauf, abhaengig) {
+  const antworten = [];
+  for (const keks of K1492_KEKSE) {
+    const fall = `1495 k1.5: ${lauf} /page/2, Cookie ${keks ?? 'keins'}`;
+    const antwort = await k1492Abruf(SITE, '/page/2', k1492Keks(null, keks));
+    if (abhaengig) {
+      assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+      assert.deepEqual(cacheAbhaengigBefunde(antwort), [], fall);
+      const cc = kopfEintraege(antwort.headers.get('cache-control'));
+      assert.ok(!cc.includes('no-store') && !cc.includes('max-age=0'), `${fall}: Cache-Control ${cc.join(', ')}`);
+    } else {
+      assert.equal(antwort.status, 404, `${fall} ergab ${antwort.status}`);
+      assert.deepEqual(cacheUnabhaengigBefunde(antwort), [], fall);
+    }
+    antworten.push(antwort);
+  }
+  if (!abhaengig) assert.deepEqual(cacheKoepfe(antworten[1]), cacheKoepfe(antworten[0]), `1495 k1.5: ${lauf} /page/2: Cache-Header hängen vom Cookie ab`);
+}
+
+/** K1.6: data-ga-frei auf /page/2 nur mit granted; mit denied lädt das Skript kein gtag.js. */
+async function test_1495_k1_6_seiteEinwilligung(SITE) {
+  for (const keks of K1492_KEKSE) {
+    const fall = `1495 k1.6: /page/2, Cookie ${keks ?? 'keins'}`;
+    const antwort = await fetch(`${SITE}/page/2`, { redirect: 'manual', headers: keks ? { Cookie: `anycms-consent=${keks}` } : {} });
+    assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+    const html = await antwort.text();
+    const tag = html.match(/<script data-consent\b[^>]*>/)?.[0];
+    assert.ok(tag, `${fall}: kein <script data-consent>`);
+    assert.match(tag, /\sdata-ga-id="G-E2ETEST"/, `${fall}: Skript-Tag ohne data-ga-id="G-E2ETEST": ${tag}`);
+    assert.equal(/\sdata-ga-frei\b/.test(tag), keks === 'granted', `${fall}: data-ga-frei passt nicht zur Einwilligung: ${tag}`);
+    if (keks === 'denied') {
+      const s = seiteImBrowser(html, new Map([['anycms-consent', 'denied']]), new Map(), { pfad: '/page/2' });
+      assert.equal(s.eingefuegt.length, 0, `${fall}: gtag.js trotz Ablehnung eingefügt`);
+    }
+  }
+}
+
+/**
+ * K1.7: Banner, Theme und Einwilligung sind auf /page/2 bedienbar; jedes
+ * Inline-Skript passt zu den Hashes der CSP aus der Middleware.
+ */
+async function test_1495_k1_7_bannerBedienung(SITE) {
+  const antwort = await fetch(`${SITE}/page/2`, { redirect: 'manual' });
+  assert.equal(antwort.status, 200, `1495 k1.7: /page/2 ergab ${antwort.status}`);
+  const kopf = cspKopf(antwort, '1495 k1.7 /page/2');
+  const html = await antwort.text();
+  assert.deepEqual(inlineSkripteGedeckt(html, kopf, SITE), [], '1495 k1.7: /page/2 Inline-Skripte ohne passenden Hash');
+  const s = seiteImBrowser(html, new Map(), new Map(), { pfad: '/page/2' });
+  assert.equal(s.banner.hidden, false, '1495 k1.7: /page/2 zeigt ohne gespeicherte Wahl keinen Banner');
+  oeffentlicheBedienung(html, '/page/2');
+  pruefeThemeVorRender(html, '/page/2');
+  await pruefeFreigabeAblauf(SITE, '/page/2');
+}
+
+/** K1.8: /page/2 ist eine eigene, indexierbare Seite: eine Canonical auf /page/2, kein noindex, ein <h1>. */
+async function test_1495_k1_8_seiteZweiKopf(SITE) {
+  const antwort = await fetch(`${SITE}/page/2`, { redirect: 'manual' });
+  assert.equal(antwort.status, 200, `1495 k1.8: /page/2 ergab ${antwort.status}`);
+  const html = await antwort.text();
+  const canonicals = [...html.matchAll(/<link\b[^>]*\brel="canonical"[^>]*>/g)].map((m) => m[0].match(/\bhref="([^"]+)"/)?.[1]);
+  assert.equal(canonicals.length, 1, `1495 k1.8: /page/2 hat ${canonicals.length} Canonicals`);
+  assert.equal(new URL(canonicals[0]).pathname, '/page/2', `1495 k1.8: Canonical von /page/2 ist ${canonicals[0]}`);
+  for (const m of html.matchAll(/<meta\b[^>]*\bname="robots"[^>]*>/gi)) {
+    assert.doesNotMatch(m[0], /noindex/i, `1495 k1.8: /page/2 trägt noindex: ${m[0]}`);
+  }
+  assert.equal((html.match(/<h1\b/gi) ?? []).length, 1, '1495 k1.8: /page/2 hat nicht genau ein <h1>');
+}
+
+/**
+ * K2.2 Selbsttest: die Freigabe-Richtlinie besteht mit genau
+ * https://www.googletagmanager.com; die Wildcard *.googletagmanager.com in
+ * script-src oder script-src-elem (zusätzlich oder statt www) fällt auf.
+ */
+function selbsttest_1495_k2_2_keinWildcard() {
+  assert.deepEqual(GOOGLE_SKRIPT, ['https://www.googletagmanager.com'], `1495 k2.2: GOOGLE_SKRIPT ist ${JSON.stringify(GOOGLE_SKRIPT)}`);
+  const hash = hashQuelle('console.log(1)');
+  const wild = 'https://*.googletagmanager.com';
+  const www = 'https://www.googletagmanager.com';
+  const frei = strengeTestRichtlinie()
+    .replace(`script-src 'self' ${hash}`, `script-src 'self' ${hash} ${www}`)
+    .replace("connect-src 'self'", `connect-src 'self' ${GOOGLE_VERBINDUNG.join(' ')}`);
+  assert.deepEqual(pruefeRichtlinie(frei, { freigabe: true }), [], `1495 k2.2: Selbsttest meldet die Freigabe mit www: ${pruefeRichtlinie(frei, { freigabe: true })}`);
+  const mitElem = `${frei}; script-src-elem 'self' ${hash} ${www}`;
+  assert.deepEqual(pruefeRichtlinie(mitElem, { freigabe: true }), [], '1495 k2.2: Selbsttest meldet script-src-elem mit www');
+  for (const [fall, kopf] of [
+    ['script-src mit Wildcard zusätzlich', frei.replace(`${hash} ${www}`, `${hash} ${www} ${wild}`)],
+    ['script-src mit Wildcard statt www', frei.replace(`${hash} ${www}`, `${hash} ${wild}`)],
+    ['script-src-elem mit Wildcard zusätzlich', `${frei}; script-src-elem 'self' ${hash} ${www} ${wild}`],
+    ['script-src-elem mit Wildcard statt www', `${frei}; script-src-elem 'self' ${hash} ${wild}`],
+  ]) {
+    assert.ok(pruefeRichtlinie(kopf, { freigabe: true }).length > 0, `1495 k2.2: Selbsttest meldet ${fall} nicht`);
+  }
+}
+
+/**
+ * K2.3: die Adresse, von der EINWILLIGUNG_SKRIPT gtag.js lädt, liegt in
+ * GOOGLE_SKRIPT_HOSTS (beides aus csp.ts gelesen); mit granted fügt / genau ein
+ * gtag.js aus einem Host von script-src ein, ohne Einwilligung nennt der Header
+ * keinen Google-Host.
+ */
+async function test_1495_k2_3_gtagImErlaubtenHost(SITE) {
+  const { skript, hosts } = JSON.parse(tsAufruf(`import { EINWILLIGUNG_SKRIPT, GOOGLE_SKRIPT_HOSTS } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify({ skript: EINWILLIGUNG_SKRIPT, hosts: GOOGLE_SKRIPT_HOSTS }));`));
+  assert.deepEqual(hosts, GOOGLE_SKRIPT, `1495 k2.3: GOOGLE_SKRIPT_HOSTS ist ${JSON.stringify(hosts)}`);
+  assert.ok(!hosts.some((h) => h.includes('*')), `1495 k2.3: GOOGLE_SKRIPT_HOSTS mit Wildcard: ${hosts}`);
+  const adressen = [...skript.matchAll(/\.src\s*=\s*'([^']+)'/g)].map((m) => m[1]);
+  assert.equal(adressen.length, 1, `1495 k2.3: EINWILLIGUNG_SKRIPT setzt ${adressen.length} Skriptadressen`);
+  assert.ok(hosts.includes(new URL(adressen[0]).origin), `1495 k2.3: gtag.js von ${adressen[0]} liegt nicht in GOOGLE_SKRIPT_HOSTS`);
+
+  const frei = await fetch(`${SITE}/`, { redirect: 'manual', headers: { Cookie: 'anycms-consent=granted' } });
+  const kopf = cspKopf(frei, '1495 k2.3 / granted');
+  const html = await frei.text();
+  const s = seiteImBrowser(html, new Map([['anycms-consent', 'granted']]), new Map(), { pfad: '/' });
+  assert.equal(s.eingefuegt.length, 1, '1495 k2.3: / mit granted fügt nicht genau ein gtag.js ein');
+  const { direktiven } = richtlinie(kopf);
+  for (const name of ['script-src', 'script-src-elem']) {
+    const quellen = direktiven.get(name);
+    if (quellen) assert.ok(quellen.includes(new URL(s.eingefuegt[0].src).origin), `1495 k2.3: ${name} erlaubt ${s.eingefuegt[0].src} nicht: ${kopf}`);
+  }
+  for (const keks of [null, 'denied']) {
+    const antwort = await k1492Abruf(SITE, '/', k1492Keks(null, keks));
+    const streng = cspKopf(antwort, `1495 k2.3 / ${keks ?? 'ohne Cookie'}`);
+    assert.doesNotMatch(streng, GOOGLE_IM_KOPF, `1495 k2.3: / mit Cookie ${keks ?? 'keins'} nennt Google: ${streng}`);
+  }
+}
+
+/** K3.3/K3.4: Befunde für eine Antwort, die kein Cache speichern darf. */
+function keinSpeicherBefunde(antwort) {
+  const befunde = [];
+  const roh = antwort.headers.get('cache-control');
+  const cc = kopfEintraege(roh);
+  if (!cc.includes('private')) befunde.push(`Cache-Control ohne private: ${roh}`);
+  if (!cc.includes('no-store')) befunde.push(`Cache-Control ohne no-store: ${roh}`);
+  if (cc.includes('public') || cc.some((a) => a.startsWith('s-maxage'))) befunde.push(`Cache-Control mit public oder s-maxage: ${roh}`);
+  if (cc.some((a) => /^max-age=/.test(a) && Number(a.slice(8)) > 0)) befunde.push(`Cache-Control mit max-age > 0: ${roh}`);
+  return befunde;
+}
+
+/** K3.1: istApiPfad und cacheKopfKeinSpeicher aus csp.ts (Kindprozess). */
+async function test_1495_k3_1_regeln() {
+  const wahr = ['/api', '/api/x', '/API/x', '/%61pi/x', '//api/x', '/x/..%2fapi/y'];
+  const falsch = ['/apis', '/api-doku', '/rapid/api', '/'];
+  const cache = [null, 'max-age=3600', 'public, s-maxage=600, immutable', 'private, no-store'];
+  const ergebnis = JSON.parse(tsAufruf(`import { istApiPfad, cacheKopfKeinSpeicher } from ${JSON.stringify(path.resolve('src/lib/csp.ts'))};
+    console.log(JSON.stringify({ api: ${JSON.stringify([...wahr, ...falsch])}.map((p) => istApiPfad(p)), cache: ${JSON.stringify(cache)}.map((c) => cacheKopfKeinSpeicher(c)) }));`));
+  for (const [i, pfad] of [...wahr, ...falsch].entries()) {
+    assert.equal(ergebnis.api[i], wahr.includes(pfad), `1495 k3.1: istApiPfad(${pfad}) ist ${ergebnis.api[i]}`);
+  }
+  for (const [i, eingabe] of cache.entries()) {
+    assert.equal(ergebnis.cache[i], 'private, no-store', `1495 k3.1: cacheKopfKeinSpeicher(${JSON.stringify(eingabe)}) ist ${ergebnis.cache[i]}`);
+  }
+  // Eine Stufenlogik für Admin und API, nicht kopiert.
+  const quelle = await readFile(path.resolve('src/lib/csp.ts'), 'utf8');
+  assert.equal((quelle.match(/stufen\.some\(/g) ?? []).length, 1, '1495 k3.1: die Stufenlogik steht in csp.ts nicht genau einmal');
+  assert.match(quelle, /export function istAdminPfad\(pfad: string\): boolean/, '1495 k3.1: Signatur von istAdminPfad geändert');
+}
+
+/**
+ * K3.3: Admin-Antworten (Login, Weiterleitung ohne Sitzung, Seiten mit
+ * Sitzung, Editor, zuletzt Logout) senden private, no-store. Mit `adminKeks`
+ * endet der Test mit GET /admin/logout; danach ist die Sitzung ungültig.
+ */
+async function test_1495_k3_3_adminKeinSpeicher(SITE, lauf, adminKeks = null) {
+  for (const keks of [null, 'granted']) {
+    const login = await k1492Abruf(SITE, '/admin/login', k1492Keks(null, keks));
+    const fall = `1495 k3.3: ${lauf} /admin/login, Cookie ${keks ?? 'keins'}`;
+    assert.equal(login.status, 200, `${fall} ergab ${login.status}`);
+    assert.deepEqual(keinSpeicherBefunde(login), [], fall);
+    for (const pfad of ['/admin', '/admin/posts', '/ADMIN', '/%61dmin/posts']) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      const weiter = `1495 k3.3: ${lauf} ${pfad} ohne Sitzung, Cookie ${keks ?? 'keins'}`;
+      assert.equal(antwort.status, 302, `${weiter} ergab ${antwort.status}`);
+      assert.equal(antwort.headers.get('location'), '/admin/login', `${weiter} leitet auf ${antwort.headers.get('location')}`);
+      assert.deepEqual(keinSpeicherBefunde(antwort), [], weiter);
+    }
+  }
+  if (!adminKeks) return;
+  for (const pfad of ['/admin', '/admin/posts', '/admin/new', '/admin/settings', '/admin/edit/gibt-es-nicht', '/admin/logout']) {
+    const antwort = await k1492Abruf(SITE, pfad, adminKeks);
+    const fall = `1495 k3.3: ${lauf} ${pfad} mit Sitzung`;
+    if (['/admin/edit/gibt-es-nicht', '/admin/logout'].includes(pfad)) assert.ok(antwort.status < 500, `${fall} ergab ${antwort.status}`);
+    else assert.equal(antwort.status, 200, `${fall} ergab ${antwort.status}`);
+    assert.deepEqual(keinSpeicherBefunde(antwort), [], fall);
+  }
+}
+
+/** K3.4: API-Antworten senden private, no-store und kein max-age=3600, mit unverändertem Status. */
+async function test_1495_k3_4_apiKeinSpeicher(SITE, lauf) {
+  const json = { 'Content-Type': 'application/json' };
+  const faelle = [
+    ['GET', '/api/search-index.json', null, 200],
+    ['GET', '/api/visibly/webhook', null, 405],
+    ['POST', '/api/settings', '{"siteName":"x"}', 401],
+    ['POST', '/api/tags', '{"name":"x"}', 401],
+    ['POST', '/api/comments/submit', '{}', 400],
+    ['GET', '/api/gibt-es-nicht', null, 404],
+    ['GET', '/API/search-index.json', null, null],
+    ['GET', '/%61pi/search-index.json', null, null],
+  ];
+  for (const [methode, pfad, body, status] of faelle) {
+    const antwort = await fetch(`${SITE}${pfad}`, { method: methode, redirect: 'manual', headers: body ? json : {}, body: body ?? undefined });
+    const text = await antwort.text();
+    const fall = `1495 k3.4: ${lauf} ${methode} ${pfad}`;
+    if (status) assert.equal(antwort.status, status, `${fall} ergab ${antwort.status}`);
+    else assert.ok(antwort.status < 500, `${fall} ergab ${antwort.status}`);
+    assert.deepEqual(keinSpeicherBefunde(antwort), [], fall);
+    assert.ok(!kopfEintraege(antwort.headers.get('cache-control')).includes('max-age=3600'), `${fall}: max-age=3600`);
+    if (pfad === '/api/search-index.json') assert.ok(Array.isArray(JSON.parse(text)), `${fall}: Körper ist kein JSON-Array`);
+  }
+}
+
+/**
+ * K3.5: öffentliche Antworten bekommen kein no-store. `pfade` ohne Cookie und
+ * mit granted; `/apis` und `/api-doku` sind 404-Seiten und folgen der Regel
+ * für abhängige Seiten. Mit `dateien` zusätzlich Sitemap (max-age=3600), RSS,
+ * robots.txt, Favicon und ein /_astro/-Asset: mit und ohne Cookie gleich, ohne private.
+ */
+async function test_1495_k3_5_oeffentlichOhneNoStore(SITE, lauf, pfade, { dateien = false } = {}) {
+  for (const pfad of pfade) {
+    for (const keks of [null, 'granted']) {
+      const antwort = await k1492Abruf(SITE, pfad, k1492Keks(null, keks));
+      const fall = `1495 k3.5: ${lauf} ${pfad}, Cookie ${keks ?? 'keins'} (Status ${antwort.status})`;
+      assert.ok(!kopfEintraege(antwort.headers.get('cache-control')).includes('no-store'), `${fall}: no-store auf einer öffentlichen Seite`);
+      if (['/apis', '/api-doku'].includes(pfad)) {
+        assert.equal(antwort.status, 404, `${fall}: erwartet 404`);
+        assert.deepEqual(cacheAbhaengigBefunde(antwort), [], fall);
+      }
+    }
+  }
+  if (!dateien) return;
+  const start = await (await fetch(`${SITE}/`)).text();
+  const asset = start.match(/\s(?:src|href)="(\/_astro\/[^"]+)"/)?.[1];
+  assert.ok(asset, '1495 k3.5: / bindet kein /_astro/-Asset ein');
+  for (const pfad of ['/sitemap.xml', '/rss.xml', '/robots.txt', '/favicon.svg', asset]) {
+    const ohne = await k1492Abruf(SITE, pfad, null);
+    const mit = await k1492Abruf(SITE, pfad, 'anycms-consent=granted');
+    const fall = `1495 k3.5: ${lauf} ${pfad}`;
+    assert.equal(ohne.status, 200, `${fall} ergab ${ohne.status}`);
+    for (const antwort of [ohne, mit]) {
+      const cc = kopfEintraege(antwort.headers.get('cache-control'));
+      assert.ok(!cc.includes('private') && !cc.includes('no-store'), `${fall}: Cache-Control ${cc.join(', ')}`);
+    }
+    assert.deepEqual(cacheKoepfe(mit), cacheKoepfe(ohne), `${fall}: Cache-Header hängen vom Cookie ab`);
+    if (pfad === '/sitemap.xml') assert.ok(kopfEintraege(ohne.headers.get('cache-control')).includes('max-age=3600'), `${fall} ohne max-age=3600`);
+  }
+}
+
+/**
+ * Karte 1495: eigener Lauf mit 16 Beiträgen (zwei Listen-Seiten) und Mess-ID,
+ * damit Zählungen und Sitemap der übrigen Läufe gleich bleiben.
+ * „Seitentest 16“ ist der neueste, „Seitentest 01“ der älteste Beitrag.
+ */
+async function seitenLauf1495(PORT) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  let postsDir;
+  let server;
+  try {
+    postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-seiten-'));
+    for (let i = 1; i <= 16; i++) {
+      const nr = String(i).padStart(2, '0');
+      await writeFile(path.join(postsDir, `seitentest-${nr}.mdx`), [
+        '---', `title: "Seitentest ${nr}"`, 'description: "Beitrag für die zweite Listen-Seite"',
+        `publishDate: 2026-11-${nr}T00:00:00.000Z`, 'author: "admin"', 'category: "Test"', 'tags: []',
+        'featured: false', 'draft: false', '---', '', 'Text.', '',
+      ].join('\n'));
+    }
+    server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir,
+             PUBLIC_GA_MEASUREMENT_ID: 'G-E2ETEST', ARTICLE_STORE: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stderr.on('data', (d) => process.stderr.write(`[astro seiten] ${d}`));
+    assert.ok(await warteAuf(`${SITE}/health`), 'Astro-Server (seitenLauf1495) ist nicht hochgekommen');
+
+    await test_1495_k1_2_seiteZwei(SITE);
+    await test_1495_k1_3_seitenGrenzen(SITE, 'seitenLauf1495', K1495_SEITEN_404);
+    await test_1495_k1_4_seiteCsp(SITE);
+    await test_1495_k1_5_seiteCache(SITE, 'seitenLauf1495', true);
+    await test_1495_k1_6_seiteEinwilligung(SITE);
+    await test_1495_k1_7_bannerBedienung(SITE);
+    await test_1495_k1_8_seiteZweiKopf(SITE);
+    await test_1495_k3_5_oeffentlichOhneNoStore(SITE, 'seitenLauf1495', ['/page/2']);
+    console.log('E2E Seitenlauf 1495 bestanden: /page/2 serverseitig mit Laufzeit-Beiträgen, 404 für nicht kanonische Seitenzahlen, CSP mit frame-ancestors, Cache und Einwilligung wie /blog, Banner bedienbar, Canonical /page/2, kein no-store');
+  } finally {
+    server?.kill();
+    if (postsDir) await rm(postsDir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -451,15 +2753,18 @@ async function urlsUndEinwilligung(PORT) {
   try {
     postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-urls-'));
     await mkdir(path.join(postsDir, 'de'));
-    const beitrag = (titel, autor) => [
+    // K2.7: das Schlagwort "???" ergibt keinen Slug und darf nirgends als URL
+    // auftauchen; es steht an allen fünf Beiträgen, damit es die Schwelle der
+    // Sitemap für Tag-Seiten (ab fünf Beiträgen) erreichen würde.
+    const beitrag = (titel, autor, kategorie = 'Rückbildung Tipps') => [
       '---',
       `title: "${titel}"`,
       'description: "Beitrag mit Umlauten in Kategorie und Tags"',
       'publishDate: 2026-12-01T00:00:00.000Z',
       'updateDate: 2026-12-01T00:00:00.000Z',
       `author: "${autor}"`,
-      'category: "Rückbildung Tipps"',
-      'tags: ["Beckenboden Übungen","Größe"]',
+      `category: "${kategorie}"`,
+      'tags: ["Beckenboden Übungen","Größe","???"]',
       'draft: false',
       '---',
       '',
@@ -473,6 +2778,13 @@ async function urlsUndEinwilligung(PORT) {
       await writeFile(path.join(postsDir, `rueckbildung-${i}.mdx`), beitrag(`Rückbildung Teil ${i}`, i === 1 ? 'Anna Müller' : 'admin'));
     }
     await writeFile(path.join(postsDir, 'de', 'rueckbildung-de.mdx'), beitrag('Rückbildung auf Deutsch', 'admin'));
+    // K3.3, K3.7, K3.11: Sprachen ohne Einwilligungstexte.
+    for (const lang of ['fr', 'he']) {
+      await mkdir(path.join(postsDir, lang));
+      await writeFile(path.join(postsDir, lang, `rueckbildung-${lang}.mdx`), beitrag(`Rückbildung ${lang}`, 'admin'));
+    }
+    // K2.7: Satzzeichen, "/" und "&" werden zu einem Bindestrich.
+    await writeFile(path.join(postsDir, 'sonderzeichen.mdx'), beitrag('Sonderzeichen im Namen', 'admin', 'Rückbildung & Beckenboden / Tipps?'));
 
     server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
       env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir,
@@ -497,6 +2809,7 @@ async function urlsUndEinwilligung(PORT) {
       '/de/blog/tag/beckenboden-uebungen': 'Rückbildung auf Deutsch',
       '/author/admin': 'Rückbildung Teil 2',
       '/author/anna-mueller': 'Rückbildung Teil 1',
+      '/blog/category/rueckbildung-beckenboden-tipps': 'Sonderzeichen im Namen', // K2.7
     };
     const seiten = {};
     for (const [pfad, titel] of Object.entries(kanonisch)) {
@@ -532,6 +2845,22 @@ async function urlsUndEinwilligung(PORT) {
     const unsauber = locs.filter((l) => /\s|%20|[äöüÄÖÜß]|%[0-9a-f]{2}/i.test(l) || (l.endsWith('/') && l !== `${SITE}/`));
     assert.deepEqual(unsauber, [], 'Sitemap enthält URLs mit Leerzeichen, %20, Umlaut oder Schrägstrich am Ende');
     assert.equal(new Set(locs).size, locs.length, 'Sitemap enthält doppelte URLs');
+    // K2.7: kein leeres Segment (// oder / am Ende, außer /) und kein -- im Pfad.
+    assert.ok(locs.includes(`${SITE}/blog/category/rueckbildung-beckenboden-tipps`), 'k2.7: Sitemap ohne die Kategorie mit Satzzeichen');
+    const leer = locs.filter((l) => {
+      const pfad = new URL(l).pathname;
+      return pfad.includes('//') || (pfad !== '/' && pfad.endsWith('/')) || pfad.includes('--');
+    });
+    assert.deepEqual(leer, [], 'k2.7: Sitemap enthält ein leeres Segment oder --');
+
+    // --- K2.5: absolute Selbst-URLs ohne Schrägstrich am Ende, Leerzeichen, %20 oder Umlaut ---
+    const k1_4Seiten = { ...seiten, '/': (await holen('/')).text, '/blog': (await holen('/blog')).text };
+    for (const [pfad, html] of Object.entries(k1_4Seiten)) {
+      const selbst = selbstUrls(html, SITE);
+      assert.ok(selbst.length > 0, `k2.5: ${pfad} ohne absolute Selbst-URL, Prüfung wäre leer`);
+      const falsch = selbst.filter((u) => (u.endsWith('/') && u !== `${SITE}/`) || /\s|%20|[äöüÄÖÜß]/i.test(u));
+      assert.deepEqual(falsch, [], `k2.5: ${pfad} hat Selbst-URLs mit Schrägstrich am Ende, Leerzeichen, %20 oder Umlaut`);
+    }
 
     // --- K3: frühere Schreibweisen antworten 301 auf die neue -----------------
     const frueher = {
@@ -544,14 +2873,50 @@ async function urlsUndEinwilligung(PORT) {
       '/de/blog/category/r%C3%BCckbildung%20tipps': '/de/blog/category/rueckbildung-tipps',
       '/de/blog/tag/beckenboden-bungen': '/de/blog/tag/beckenboden-uebungen',
       '/author/anna%20m%C3%BCller': '/author/anna-mueller',
+      // K2.1: Großschreibung des aktuellen Slugs, genau ein Sprung
+      '/blog/category/Rueckbildung-Tipps': '/blog/category/rueckbildung-tipps',
+      '/blog/tag/Beckenboden-Uebungen': '/blog/tag/beckenboden-uebungen',
+      '/de/blog/category/Rueckbildung-Tipps': '/de/blog/category/rueckbildung-tipps',
+      '/author/Anna-Mueller': '/author/anna-mueller',
+      // K2.7: Name mit Satzzeichen im alten slugify ohne Umlaute
+      '/blog/category/rckbildung-beckenboden-tipps': '/blog/category/rueckbildung-beckenboden-tipps',
     };
     for (const [alt, neu] of Object.entries(frueher)) {
       const r = await holen(alt);
       assert.equal(r.status, 301, `GET ${alt} ergab ${r.status}, erwartet 301`);
       assert.equal(r.ort, neu, `GET ${alt} leitet auf ${r.ort} statt ${neu}`);
+      // k2.1: genau ein Sprung, das Ziel antwortet direkt mit 200
+      const ziel = await holen(r.ort);
+      assert.equal(ziel.status, 200, `k2.1: Location ${r.ort} von ${alt} ergab ${ziel.status}, erwartet 200 ohne weiteren Sprung`);
     }
-    // Negativfall: ein unbekannter Slug wird nicht umgeleitet.
-    assert.notEqual((await holen('/blog/category/gibt-es-nicht')).status, 301, 'Unbekannte Kategorie wird umgeleitet');
+    // Negativfall: ein unbekannter Slug wird nicht umgeleitet, sondern antwortet 404.
+    for (const unbekannt of ['/blog/category/gibt-es-nicht', '/blog/category/Gibt-Es-Nicht', '/blog/tag/Gibt-Es-Nicht']) {
+      const r = await holen(unbekannt);
+      assert.equal(r.status, 404, `k2.1: GET ${unbekannt} ergab ${r.status}, erwartet 404`);
+    }
+    // k2.1, Option B: Großschreibung plus Schrägstrich, höchstens 2 Sprünge, je 301 auf SITE, Ende 200.
+    for (const [start, kanon] of [
+      ['/blog/category/Rueckbildung-Tipps/', '/blog/category/rueckbildung-tipps'],
+      ['/blog/tag/Beckenboden-Uebungen/', '/blog/tag/beckenboden-uebungen'],
+      ['/de/blog/category/Rueckbildung-Tipps/', '/de/blog/category/rueckbildung-tipps'],
+      ['/author/Anna-Mueller/', '/author/anna-mueller'],
+    ]) {
+      const kette = await folgeKette(`${SITE}${start}`, SITE);
+      assert.equal(kette.at(-1).url, `${SITE}${kanon}`, `k2.1: Kette von ${start} endet bei ${kette.at(-1).url}`);
+    }
+    // k2.7: slugify selbst, im Kindprozess aus der Quelle
+    const slugs = tsAufruf(`import { slugify } from ${JSON.stringify(path.resolve('src/lib/utils.ts'))};
+      console.log(JSON.stringify(['Rückbildung & Beckenboden / Tipps?', '???', 'Größe', '  --Ä--ö  ', 'Straße_Nr. 5'].map(slugify)));`);
+    assert.deepEqual(JSON.parse(slugs), ['rueckbildung-beckenboden-tipps', '', 'groesse', 'ae-oe', 'strasse-nr-5'], `k2.7: slugify liefert ${slugs}`);
+
+    // --- K2.3: die Schrägstrich-Weiterleitung führt nie auf einen fremden Host ---
+    // fetch normalisiert //evil.com, deshalb http.request mit dem rohen Pfad.
+    for (const roh of ['//evil.com/', '//evil.com/blog/', '/\\evil.com/', '/%2F%2Fevil.com/']) {
+      const r = await rohAbruf(SITE, roh);
+      if (r.ort === undefined) continue;
+      assert.ok(!r.ort.startsWith('//') && !r.ort.startsWith('/\\'), `k2.3: GET ${roh} leitet auf ${r.ort}`);
+      assert.equal(new URL(r.ort, SITE).origin, SITE, `k2.3: GET ${roh} leitet auf fremden Host ${r.ort}`);
+    }
 
     // --- K4: Schrägstrich am Ende antwortet 301 auf die kanonische Form -------
     for (const pfad of [...Object.keys(kanonisch), '/blog', '/about', '/de/blog', '/sitemap.xml', '/rss.xml']) {
@@ -563,21 +2928,138 @@ async function urlsUndEinwilligung(PORT) {
     assert.equal(mitAbfrage.ort, '/blog?seite=2', 'Query-String geht bei der Weiterleitung verloren');
 
     // --- K1: Einwilligung, auf Englisch und auf Deutsch -----------------------
-    pruefeEinwilligung(beitragsSeite);
+    // Karte 1430: dieselbe Seite mit Cookie granted trägt data-ga-frei (K2.5).
+    const mitZustimmung = async (pfad) => (await fetch(`${SITE}${pfad}`, { headers: { Cookie: 'anycms-consent=granted' } })).text();
+    await pruefeEinwilligung(beitragsSeite, await mitZustimmung('/blog/rueckbildung-1'));
     const deutsch = seiten['/de/blog/category/rueckbildung-tipps'];
     assert.match(deutsch, /Cookie-Einstellungen/, 'Deutsche Seite ohne deutschen Widerruf-Link');
     assert.match(deutsch, /bis zu 2 Jahre gespeichert/, 'Deutsche Abfrage nennt die Speicherdauer nicht');
-    pruefeEinwilligung(deutsch);
+    await pruefeEinwilligung(deutsch, await mitZustimmung('/de/blog/category/rueckbildung-tipps'));
+
+    // --- Karte 1430, Meilenstein 2: Einwilligung steuert die Richtlinie ---------
+    selbsttestKeksSpiegel(beitragsSeite);
+    assert.deepEqual(keksSpiegelBefunde(deutsch), [], 'k2.3: Cookie-Spiegel auf der deutschen Seite');
+    await pruefeFreigabeTabelle(SITE, 'urlsUndEinwilligung', {
+      freiePfade: ['/', '/blog', '/blog/rueckbildung-1', '/404', '/about', '/de/blog/category/rueckbildung-tipps'],
+    });
+    for (const pfad of ['/blog/rueckbildung-1', '/de/blog/category/rueckbildung-tipps']) await pruefeFreigabeAblauf(SITE, pfad);
+
+    // --- K3.4: Widerruf auf jeder übersetzten Seite mit Footer ----------------
+    const uebersetzt = {};
+    for (const pfad of ['/', '/blog/rueckbildung-1', '/404', '/about', '/admin/login', '/de/blog/category/rueckbildung-tipps']) {
+      const html = (await holen(pfad)).text;
+      uebersetzt[pfad] = html;
+      assert.equal((html.match(/<button type="button" data-consent-open/g) ?? []).length, 1, `k3.4: ${pfad} ohne genau einen Footer-Button data-consent-open`);
+      assert.equal((html.match(/<script data-consent\b/g) ?? []).length, 1, `k3.4: ${pfad} ohne genau ein <script data-consent>`);
+      assert.deepEqual(gaAnfragen(html), [], `k3.4: ${pfad} lädt Google Analytics ohne Einwilligung`);
+    }
+
+    // --- K3.3 und K3.11: Sprachen ohne Einwilligungstexte fragen und messen nicht ---
+    const ohneTexte = {};
+    for (const lang of ['fr', 'he']) {
+      const pfad = `/${lang}/blog/rueckbildung-${lang}`;
+      const r = await holen(pfad);
+      assert.equal(r.status, 200, `GET ${pfad} ergab ${r.status}`);
+      ohneTexte[lang] = r.text;
+      assert.doesNotMatch(r.text, /consent-banner|data-consent|googletagmanager/, `k3.3: ${pfad} fragt oder lädt Google Analytics`);
+      assert.doesNotMatch(r.text, /anycms-consent|gtag/, `k3.11: ${pfad} enthält anycms-consent oder gtag`);
+      assert.match(r.text, new RegExp(`<html[^>]*\\blang="${lang}"`), `k3.3: ${pfad} ohne lang="${lang}"`);
+      // Footer: Blog und About bleiben, kein verwaister Trenner.
+      const footer = r.text.match(/<footer[\s\S]*?<\/footer>/)?.[0] ?? '';
+      assert.match(footer, /href="\/blog"/, `k3.11: ${pfad} Footer ohne Blog-Link`);
+      assert.match(footer, /href="\/about"/, `k3.11: ${pfad} Footer ohne About-Link`);
+      assert.doesNotMatch(footer, /•<\/span>\s*<\/div>/, `k3.11: ${pfad} Footer endet mit einem Trenner`);
+      // Gebündelte Skripte vom eigenen Host, einzeln abgerufen.
+      for (const m of r.text.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)) {
+        const url = new URL(m[1], SITE);
+        if (url.origin !== SITE) continue;
+        const inhalt = (await holen(url.pathname + url.search)).text;
+        assert.doesNotMatch(inhalt, /anycms-consent|googletagmanager/, `k3.11: Skript ${m[1]} der Seite ${pfad} enthält Einwilligungs-Code`);
+      }
+    }
+    pruefeOhneUebersetzung(deutsch, ohneTexte);
+    for (const html of [...Object.values(uebersetzt), ...Object.values(ohneTexte)]) {
+      assert.match(html, /<html[^>]*\blang="[^"]+"/, 'k3.3: <html lang=""> auf einer geprüften Seite');
+    }
+    await pruefeConsentTexte();
+
+    // --- K3.7: ohne Einwilligung keine Ressource von fremden Hosts, kein Client-Router ---
+    selbsttestFremdeRessourcen(SITE);
+    const k37Seiten = { ...uebersetzt, '/fr/blog/rueckbildung-fr': ohneTexte.fr, '/he/blog/rueckbildung-he': ohneTexte.he };
+    for (const [pfad, html] of Object.entries(k37Seiten)) {
+      const ohneSkript = html.replace(/<script data-consent\b[^>]*>[\s\S]*?<\/script>/g, '');
+      assert.deepEqual(fremdeRessourcen(ohneSkript, SITE), [], `k3.7: ${pfad} lädt ohne Einwilligung von fremden Hosts`);
+      const muster = ohneSkript.match(/googletagmanager|google-analytics|gtag\(|G-[A-Z0-9]{6,}|preconnect|dns-prefetch/);
+      assert.equal(muster, null, `k3.7: ${pfad} nennt ${muster?.[0]} außerhalb von <script data-consent>`);
+      assert.deepEqual(clientRouter(html), [], `k3.7: ${pfad} bindet einen Client-Router ein`);
+    }
+    const layout = await readFile(path.resolve('src/layouts/BaseLayout.astro'), 'utf8');
+    assert.doesNotMatch(layout, /astro:transitions|ClientRouter|ViewTransitions/, 'k3.7: BaseLayout.astro bindet einen Client-Router ein');
+
+    // --- Karte 1430, Meilenstein 1: CSP-Header, Inline-Skripte, Theme, Bedienung ---
+    await pruefeCspMeilenstein1(SITE, 'urlsUndEinwilligung', { bedienung: true });
+
+    // --- Karte 1492: Cache-Header und frame-ancestors (Mess-ID G-E2ETEST) ------
+    await test_k1_2_cacheAbhaengig(SITE);
+    await test_k1_3_cacheUnabhaengig(SITE, 'urlsUndEinwilligung', [...K1492_OHNE_TEXTE]);
+    test_k1_4_cacheKopfPrivat();
+    await test_k1_5_cacheGegenprobe(SITE);
+    await test_k1_6_cacheUnbekannterPfad(SITE, 'urlsUndEinwilligung', true);
+    await test_k1_7_keinNoStore(SITE);
+    await test_k2_2_ohneImgSrc(SITE);
+    await test_k3_1_frameAncestors(SITE, 'urlsUndEinwilligung');
+    await test_k3_2_frameAncestorsAdmin(SITE, 'urlsUndEinwilligung');
+
+    // --- Karte 1493: Admin-Erkennung nach Pfadsegment (ohne Admin-Sitzung) -----
+    await test_1493_k1_1_eineRegel();
+    await test_1493_k1_2_adminOhneSitzung(SITE, 'urlsUndEinwilligung');
+    await test_1493_k1_4_adminSchreibweisen(SITE, 'urlsUndEinwilligung');
+    await test_1493_k1_4_failClosedRegel();
+    await test_1493_k1_4_punktSegmente(SITE, 'urlsUndEinwilligung');
+    await test_1493_k1_5_loginOhneSchleife(SITE, 'urlsUndEinwilligung');
+    await test_1493_k1_6_adminOhneEinwilligung(SITE, 'urlsUndEinwilligung');
+    await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'urlsUndEinwilligung');
+    await test_1493_k2_1_weitereOeffentliche(SITE, 'urlsUndEinwilligung');
+    await test_1493_k2_2_oeffentlicheCsp(SITE, 'urlsUndEinwilligung');
+    await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'urlsUndEinwilligung', true);
+    await test_1493_k2_4_oeffentlicherCache(SITE, 'urlsUndEinwilligung', true);
+    await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'urlsUndEinwilligung', true);
+    await test_1493_k2_6_einwilligungBedienbar(SITE);
+
+    // --- Karte 1495: /page/2 bei nur einer Seite, script-src nur www, no-store unter /admin und /api ---
+    await test_1495_k1_3_seitenGrenzen(SITE, 'urlsUndEinwilligung', ['/page/2']);
+    selbsttest_1495_k2_2_keinWildcard();
+    await test_1495_k2_3_gtagImErlaubtenHost(SITE);
+    await test_1495_k3_1_regeln();
+    await test_1495_k3_3_adminKeinSpeicher(SITE, 'urlsUndEinwilligung');
+    await test_1495_k3_4_apiKeinSpeicher(SITE, 'urlsUndEinwilligung');
+    await test_1495_k3_5_oeffentlichOhneNoStore(SITE, 'urlsUndEinwilligung',
+      [...K1492_ABHAENGIG, '/administrator-faq', '/apis', '/api-doku'], { dateien: true });
 
     // --- Karte 1408: Schriften vom eigenen Server (Startseite, Beitrag, Kategorie) ---
     const startHtml = (await holen('/')).text;
-    await test_k1_k3_schriftenLokal(SITE, {
+    const schriftSeiten = {
       '/': startHtml,
       '/blog/rueckbildung-1': seiten['/blog/rueckbildung-1'],
       '/blog/category/rueckbildung-tipps': seiten['/blog/category/rueckbildung-tipps'],
-    }, holen);
+    };
+    const schriftCss = await test_k1_k3_schriftenLokal(SITE, schriftSeiten, holen);
+    // Meilenstein 2: Build, Umlaute, Familien, Preload, fremde CSS-Ziele, Gewichte.
+    await selbsttest_k2_1_buildOhneFontCdn();
+    assert.deepEqual(await test_k2_1_buildOhneFontCdn(path.resolve('dist')), [], 'k2.1: Dateien im Build nennen eine Font-CDN');
+    assert.deepEqual((await readdir(path.resolve('dist/client/fonts'))).sort(), [...SCHRIFTDATEIEN, 'OFL.txt'].sort(), 'k2.1: dist/client/fonts enthält nicht genau die vier woff2-Dateien und OFL.txt');
+    selbsttest_k2_2_umlauteImBereich();
+    assert.deepEqual(test_k2_2_umlauteImBereich(schriftCss), [], 'k2.2: ÄÖÜäöüß liegen nicht genau im latin-Block');
+    await test_k2_3_umlauteInCmap(SITE);
+    selbsttest_k2_4_familienAngewendet();
+    assert.deepEqual(test_k2_4_familienAngewendet(schriftCss), [], 'k2.4: Familiennamen nicht angewendet oder ohne generische Familie');
+    selbsttest_k2_5_preloadPasst(SITE);
+    await test_k2_5_preloadPasst(SITE, schriftSeiten, schriftCss);
+    selbsttest_k2_6_cssOhneFremdeZiele(SITE);
+    assert.deepEqual(test_k2_6_cssOhneFremdeZiele(schriftCss, SITE), [], 'k2.6: CSS lädt von fremden Hosts');
+    await test_k2_7_gewichteUndAchse(schriftCss, SITE);
 
-    console.log('E2E URLs und Einwilligung bestanden: Slugs mit ae/oe/ue/ss in Routen, Links, JSON-LD und Sitemap, 301 von alten Schreibweisen und vom Schrägstrich am Ende, gtag.js erst nach Zustimmung und genau einmal, Widerruf löscht _ga und _ga_<ID>');
+    console.log('E2E URLs und Einwilligung bestanden: Slugs mit ae/oe/ue/ss in Routen, Links, JSON-LD und Sitemap, 301 von alten und großgeschriebenen Schreibweisen und vom Schrägstrich am Ende (höchstens 2 Sprünge), 404 für unbekannte Slugs, keine offene Weiterleitung, gtag.js erst nach Zustimmung und genau einmal, Widerruf löscht _ga und _ga_* je Pfad und Domain, keine Abfrage und keine Messung auf fr/he, Bedienung per Tastatur');
   } finally {
     server?.kill();
     if (postsDir) await rm(postsDir, { recursive: true, force: true });
@@ -646,6 +3128,499 @@ async function test_k1_k3_schriftenLokal(SITE, seiten, holen) {
   const lizenz = await holen('/fonts/OFL.txt');
   assert.equal(lizenz.status, 200, 'k2: /fonts/OFL.txt fehlt');
   assert.match(lizenz.text, /SIL OPEN FONT LICENSE Version 1\.1/i, 'k2: Lizenztext ist nicht die OFL 1.1');
+  return css;
+}
+
+// --- Karte 1408, Meilenstein 2: Build, Umlaute, Familien, Preload, CSS-Ziele ---
+// Die Domains stehen nur verkettet in dieser Datei, damit der Hygiene-Schritt
+// "Keine Font-CDN in den Startern" sie nicht trifft.
+const FONT_CDN = ['fonts.' + 'googleapis.com', 'fonts.' + 'gstatic.com'];
+const SCHRIFTDATEIEN = ['bebas-neue-latin-ext.woff2', 'bebas-neue-latin.woff2', 'inter-latin-ext.woff2', 'inter-latin.woff2'];
+const UMLAUTE = [0xc4, 0xd6, 0xdc, 0xe4, 0xf6, 0xfc, 0xdf]; // ÄÖÜäöüß
+const NUR_LATIN_EXT = [0x142, 0x151, 0x15f, 0x10d, 0x17e]; // ł ő ş č ž
+const GENERISCH = new Set(['sans-serif', 'serif', 'monospace', 'system-ui', 'ui-sans-serif', 'cursive', 'fantasy']);
+const hex = (cp) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+
+/** Alle Dateien unter `ordner`, rekursiv, als Pfade relativ zu `ordner`. */
+async function dateienRekursiv(ordner, rel = '') {
+  const liste = [];
+  for (const e of await readdir(path.join(ordner, rel), { withFileTypes: true })) {
+    const pfad = path.join(rel, e.name);
+    if (e.isDirectory()) liste.push(...await dateienRekursiv(ordner, pfad));
+    else liste.push(pfad.split(path.sep).join('/'));
+  }
+  return liste;
+}
+
+/**
+ * K2.1: Dateien unter `ordner` (dist), die eine Font-CDN nennen. Fehlt der
+ * Ordner oder ist er leer, wirft die Funktion, statt "bestanden" zu melden.
+ */
+async function test_k2_1_buildOhneFontCdn(ordner) {
+  const dateien = await dateienRekursiv(ordner);
+  assert.ok(dateien.length > 0, `k2.1: ${ordner} enthält keine Datei, Prüfung wäre leer`);
+  const treffer = [];
+  for (const datei of dateien) {
+    const inhalt = await readFile(path.join(ordner, datei), 'latin1');
+    if (FONT_CDN.some((d) => inhalt.includes(d))) treffer.push(datei);
+  }
+  return treffer.sort();
+}
+
+/** Selbsttest K2.1: zwei präparierte Dateien werden gefunden, ein leerer Ordner scheitert. */
+async function selbsttest_k2_1_buildOhneFontCdn() {
+  const ordner = await mkdtemp(path.join(tmpdir(), 'anycms-k2-1-'));
+  try {
+    await assert.rejects(test_k2_1_buildOhneFontCdn(ordner), /k2\.1: .* enthält keine Datei/, 'k2.1: Selbsttest, leerer Ordner gilt als bestanden');
+    await assert.rejects(test_k2_1_buildOhneFontCdn(path.join(ordner, 'fehlt')), 'k2.1: Selbsttest, fehlender Ordner gilt als bestanden');
+    await mkdir(path.join(ordner, 'client', '_astro'), { recursive: true });
+    await mkdir(path.join(ordner, 'server', 'chunks'), { recursive: true });
+    await writeFile(path.join(ordner, 'client', '_astro', 'x.css'), `@import url(https://${FONT_CDN[0]}/css2?family=Inter);`);
+    await writeFile(path.join(ordner, 'server', 'chunks', 'a.mjs'), `export const u = 'https://${FONT_CDN[1]}/s/inter/x.woff2';`);
+    await writeFile(path.join(ordner, 'client', 'sauber.css'), 'body{font-family:Inter,sans-serif}');
+    assert.deepEqual(await test_k2_1_buildOhneFontCdn(ordner), ['client/_astro/x.css', 'server/chunks/a.mjs'], 'k2.1: Selbsttest meldet nicht genau die zwei präparierten Dateien');
+  } finally {
+    await rm(ordner, { recursive: true, force: true });
+  }
+}
+
+/** CSS-Regeln ohne Kommentare: { selektor, inhalt }, innerste Blöcke (auch in @media). */
+function cssRegeln(css) {
+  const ohneKommentar = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  return [...ohneKommentar.matchAll(/([^{}]*)\{([^{}]*)\}/g)].map((m) => ({ selektor: m[1].trim(), inhalt: m[2] }));
+}
+
+/** Wert einer Eigenschaft in einem Regelinhalt (letzte Angabe gewinnt). */
+function eigenschaft(inhalt, name) {
+  const werte = [...inhalt.matchAll(new RegExp(`(?:^|[;\\s])${name}\\s*:\\s*([^;]*)`, 'gi'))].map((m) => m[1].trim());
+  return werte.at(-1);
+}
+
+/** font-family-Liste ohne Anführungszeichen. */
+function familien(wert) {
+  return wert.split(',').map((f) => f.trim().replace(/^(["'])(.*)\1$/, '$2').trim()).filter(Boolean);
+}
+
+/** @font-face-Blöcke, doppelte (aus mehreren Seiten) nur einmal. */
+function fontFaces(css) {
+  const gesehen = new Map();
+  for (const r of cssRegeln(css)) {
+    if (!/@font-face$/i.test(r.selektor)) continue;
+    const schluessel = r.inhalt.replace(/\s+/g, '');
+    if (gesehen.has(schluessel)) continue;
+    const familie = familien(eigenschaft(r.inhalt, 'font-family') ?? '')[0];
+    const src = eigenschaft(r.inhalt, 'src') ?? '';
+    const url = src.match(/url\(\s*["']?([^"')]+)["']?\s*\)/)?.[1];
+    gesehen.set(schluessel, { familie, url, inhalt: r.inhalt });
+  }
+  return [...gesehen.values()];
+}
+
+/** unicode-range in Intervalle [von, bis]; U+XX, U+XX-YY und U+4?? werden verstanden. */
+function unicodeBereiche(wert) {
+  return (wert ?? '').split(',').map((t) => t.trim()).filter(Boolean).map((t) => {
+    const m = t.match(/^U\+([0-9A-F?]{1,6})(?:-([0-9A-F]{1,6}))?$/i);
+    assert.ok(m, `k2.2: unicode-range-Teil ${t} nicht lesbar`);
+    if (m[1].includes('?')) return [parseInt(m[1].replace(/\?/g, '0'), 16), parseInt(m[1].replace(/\?/g, 'F'), 16)];
+    const von = parseInt(m[1], 16);
+    return [von, m[2] ? parseInt(m[2], 16) : von];
+  });
+}
+
+/**
+ * K2.2: ÄÖÜäöüß liegen für Bebas Neue und Inter je im Bereich des Blocks mit
+ * -latin.woff2 und in keinem -latin-ext-Block. Gibt die Befunde zurück.
+ */
+function test_k2_2_umlauteImBereich(css) {
+  const befunde = [];
+  const faces = fontFaces(css);
+  for (const name of ['Bebas Neue', 'Inter']) {
+    const eigene = faces.filter((f) => f.familie === name);
+    const latin = eigene.filter((f) => f.url?.endsWith('-latin.woff2'));
+    const ext = eigene.filter((f) => f.url?.endsWith('-latin-ext.woff2'));
+    if (latin.length !== 1) befunde.push(`${name}: ${latin.length} Blöcke mit -latin.woff2 statt 1`);
+    for (const cp of UMLAUTE) {
+      const drin = (f) => unicodeBereiche(eigenschaft(f.inhalt, 'unicode-range')).some(([a, b]) => cp >= a && cp <= b);
+      if (latin.length === 1 && !drin(latin[0])) befunde.push(`${name}: ${hex(cp)} nicht im latin-Block`);
+      if (ext.some(drin)) befunde.push(`${name}: ${hex(cp)} doppelt, auch im latin-ext-Block`);
+    }
+  }
+  return befunde;
+}
+
+/** Selbsttest K2.2 mit zu kurzem latin-Bereich und mit Überschneidung im latin-ext-Block. */
+function selbsttest_k2_2_umlauteImBereich() {
+  const block = (familie, datei, bereich) => `@font-face{font-family:'${familie}';src:url(/fonts/${datei}) format('woff2');unicode-range:${bereich}}`;
+  const css = (latin, ext) => ['Bebas Neue', 'Inter'].map((f) => {
+    const datei = f === 'Inter' ? 'inter' : 'bebas-neue';
+    return block(f, `${datei}-latin.woff2`, latin) + block(f, `${datei}-latin-ext.woff2`, ext);
+  }).join('\n');
+  const kurz = test_k2_2_umlauteImBereich(css('U+0000-00BF', 'U+0100-02BA'));
+  for (const name of ['Bebas Neue', 'Inter']) {
+    for (const cp of UMLAUTE) assert.ok(kurz.includes(`${name}: ${hex(cp)} nicht im latin-Block`), `k2.2: Selbsttest meldet ${hex(cp)} für ${name} nicht als fehlend`);
+  }
+  assert.equal(kurz.length, 14, `k2.2: Selbsttest mit U+0000-00BF meldet ${kurz.length} statt 14 Befunde`);
+  const doppelt = test_k2_2_umlauteImBereich(css('U+0000-00FF', 'U+0000-00FF'));
+  assert.equal(doppelt.filter((b) => b.includes('doppelt')).length, 14, `k2.2: Selbsttest meldet die doppelte Zuordnung nicht: ${doppelt}`);
+  assert.deepEqual(test_k2_2_umlauteImBereich(css('U+0-FF', 'U+100-2BA')), [], 'k2.2: Selbsttest meldet korrekte Bereiche (Kurzform)');
+}
+
+// Tabellen-Kennungen aus dem woff2-Tabellenverzeichnis (Index 0 bis 62).
+const WOFF2_TAGS = ('cmap head hhea hmtx maxp name OS/2 post cvt  fpgm glyf loca prep CFF  VORG EBDT EBLC gasp hdmx kern LTSH PCLT VDMX ' +
+  'vhea vmtx BASE GDEF GPOS GSUB EBSC JSTF MATH CBDT CBLC COLR CPAL SVG  sbix acnt avar bdat bloc bsln cvar fdsc feat fmtx fvar gvar ' +
+  'hsty just lcar mort morx opbd prop trak Zapf Silf Glat Gloc Feat Sill').match(/.{4} ?/g).map((t) => t.slice(0, 4));
+
+/**
+ * Liest eine woff2-Datei ohne neue Abhängigkeit: Kopf, Tabellenverzeichnis
+ * (UIntBase128) und Brotli-Strom. Gibt die Tabellen als Map tag -> Buffer
+ * zurück; transformierte Tabellen (glyf, loca, hmtx) bleiben roh.
+ */
+function woff2Tabellen(bytes) {
+  const buf = Buffer.from(bytes);
+  assert.ok(buf.length >= 48, 'woff2: Datei kürzer als der Kopf');
+  const signatur = buf.subarray(0, 4).toString('latin1');
+  assert.equal(signatur, 'wOF2', `woff2: Signatur ${JSON.stringify(signatur)} statt wOF2`);
+  assert.notEqual(buf.subarray(4, 8).toString('latin1'), 'ttcf', 'woff2: Schriftsammlung wird nicht unterstützt');
+  const anzahl = buf.readUInt16BE(12);
+  const komprimiert = buf.readUInt32BE(20);
+  let pos = 48;
+  const base128 = () => {
+    let wert = 0;
+    for (let i = 0; i < 5; i++) {
+      const b = buf[pos++];
+      assert.ok(!(i === 0 && b === 0x80), 'woff2: UIntBase128 mit führender Null');
+      wert = wert * 128 + (b & 0x7f);
+      if (!(b & 0x80)) return wert;
+    }
+    throw new Error('woff2: UIntBase128 länger als 5 Byte');
+  };
+  const verzeichnis = [];
+  for (let i = 0; i < anzahl; i++) {
+    const flags = buf[pos++];
+    let tag = WOFF2_TAGS[flags & 0x3f];
+    if ((flags & 0x3f) === 63) { tag = buf.subarray(pos, pos + 4).toString('latin1'); pos += 4; }
+    const laenge = base128();
+    const version = (flags >> 6) & 3;
+    const transformiert = (tag === 'glyf' || tag === 'loca') ? version === 0 : version !== 0;
+    verzeichnis.push({ tag, laenge: transformiert ? base128() : laenge });
+  }
+  const daten = zlib.brotliDecompressSync(buf.subarray(pos, pos + komprimiert));
+  const tabellen = new Map();
+  let versatz = 0;
+  for (const { tag, laenge } of verzeichnis) {
+    tabellen.set(tag, daten.subarray(versatz, versatz + laenge));
+    versatz += laenge;
+  }
+  assert.ok(versatz <= daten.length, 'woff2: Tabellen länger als der entpackte Strom');
+  return tabellen;
+}
+
+/** Glyphen-ID für `cp` aus der cmap (Format 4 und 12); 0 heißt: nicht in der Schrift. */
+function cmapGlyphe(tabellen, cp) {
+  const cmap = tabellen.get('cmap');
+  assert.ok(cmap, 'woff2: keine cmap-Tabelle');
+  let unterstuetzt = 0;
+  for (let i = 0; i < cmap.readUInt16BE(2); i++) {
+    const t = cmap.subarray(cmap.readUInt32BE(4 + i * 8 + 4));
+    const format = t.readUInt16BE(0);
+    if (format === 12) {
+      unterstuetzt++;
+      for (let g = 0; g < t.readUInt32BE(12); g++) {
+        const [von, bis, start] = [0, 4, 8].map((o) => t.readUInt32BE(16 + g * 12 + o));
+        if (cp >= von && cp <= bis && start + cp - von) return start + cp - von;
+      }
+    } else if (format === 4) {
+      unterstuetzt++;
+      if (cp > 0xffff) continue;
+      const seg = t.readUInt16BE(6) / 2;
+      for (let s = 0; s < seg; s++) {
+        const ende = t.readUInt16BE(14 + s * 2);
+        if (cp > ende) continue;
+        const anfang = t.readUInt16BE(16 + seg * 2 + s * 2);
+        if (cp < anfang) break;
+        const delta = t.readUInt16BE(16 + seg * 4 + s * 2);
+        const roOrt = 16 + seg * 6 + s * 2;
+        const ro = t.readUInt16BE(roOrt);
+        let glyphe = 0;
+        if (ro === 0) glyphe = (cp + delta) & 0xffff;
+        else {
+          const g = t.readUInt16BE(roOrt + ro + (cp - anfang) * 2);
+          if (g) glyphe = (g + delta) & 0xffff;
+        }
+        if (glyphe) return glyphe;
+        break;
+      }
+    }
+  }
+  assert.ok(unterstuetzt > 0, 'woff2: cmap ohne Format 4 oder 12');
+  return 0;
+}
+
+/**
+ * K2.3 (rein): ÄÖÜäöüß in den latin-Dateien, ł ő ş č ž in den latin-ext-Dateien.
+ * `dateien`: Map Dateiname -> Bytes. Gibt die Befunde zurück.
+ */
+function umlautBefundeCmap(dateien) {
+  const befunde = [];
+  for (const [name, bytes] of Object.entries(dateien)) {
+    const zeichen = name.endsWith('-latin-ext.woff2') ? NUR_LATIN_EXT : UMLAUTE;
+    const tabellen = woff2Tabellen(bytes);
+    for (const cp of zeichen) {
+      if (cmapGlyphe(tabellen, cp) === 0) befunde.push(`${name}: ${hex(cp)} fehlt`);
+    }
+  }
+  return befunde;
+}
+
+/** Kleinste woff2-Datei mit den angegebenen (untransformierten) Tabellen, für Selbsttests. */
+function baueWoff2(tabellen) {
+  const verzeichnis = [];
+  for (const [tag, daten] of Object.entries(tabellen)) {
+    const index = WOFF2_TAGS.indexOf(tag);
+    assert.ok(index >= 0 && daten.length < 128, 'baueWoff2: nur bekannte, kurze Tabellen');
+    verzeichnis.push(index, daten.length);
+  }
+  const strom = zlib.brotliCompressSync(Buffer.concat(Object.values(tabellen)));
+  const kopf = Buffer.alloc(48);
+  kopf.write('wOF2', 0, 'latin1');
+  kopf.write('\0\x01\0\0', 4, 'latin1');
+  kopf.writeUInt16BE(Object.keys(tabellen).length, 12);
+  kopf.writeUInt32BE(strom.length, 20);
+  return Buffer.concat([kopf, Buffer.from(verzeichnis), strom]);
+}
+
+/**
+ * K2.3: die ausgelieferten woff2-Dateien bilden die Umlaute bzw. die
+ * latin-ext-Zeichen auf eine Glyphe ab; der Parser kann auch "nein" sagen.
+ */
+async function test_k2_3_umlauteInCmap(SITE) {
+  const dateien = {};
+  for (const name of SCHRIFTDATEIEN) {
+    const r = await fetch(`${SITE}/fonts/${name}`);
+    assert.equal(r.status, 200, `k2.3: /fonts/${name} ergab ${r.status}`);
+    dateien[name] = Buffer.from(await r.arrayBuffer());
+  }
+  assert.deepEqual(umlautBefundeCmap(dateien), [], 'k2.3: Zeichen fehlen in der cmap der ausgelieferten Schriften');
+  // Negativprobe: "中" steht in keiner der Schriften.
+  assert.equal(cmapGlyphe(woff2Tabellen(dateien['inter-latin.woff2']), 0x4e2d), 0, 'k2.3: Parser findet U+4E2D in inter-latin.woff2, er kann nicht "nein" sagen');
+  // Kopie der latin-Datei als latin-ext: ł fehlt.
+  const kopie = umlautBefundeCmap({ 'inter-latin-ext.woff2': dateien['inter-latin.woff2'] });
+  assert.ok(kopie.includes('inter-latin-ext.woff2: U+0142 fehlt'), `k2.3: Kopie von inter-latin.woff2 als latin-ext meldet ł nicht: ${kopie}`);
+  // Falsche Signatur und fehlende cmap führen zu einem Fehler, nicht zu "bestanden".
+  const woff1 = Buffer.from(dateien['inter-latin.woff2']);
+  woff1.write('wOFF', 0, 'latin1');
+  assert.throws(() => umlautBefundeCmap({ 'inter-latin.woff2': woff1 }), /Signatur/, 'k2.3: Datei mit Signatur wOFF gilt als bestanden');
+  const ohneCmap = baueWoff2({ head: Buffer.alloc(54) });
+  assert.throws(() => umlautBefundeCmap({ 'inter-latin.woff2': ohneCmap }), /keine cmap/, 'k2.3: Datei ohne cmap gilt als bestanden');
+  return dateien;
+}
+
+/**
+ * K2.4: Die Familiennamen aus @font-face werden angewendet (Inter auf body
+ * bzw. font-sans, Bebas Neue auf .font-display), gleich geschrieben, und jede
+ * Liste mit diesen Familien endet auf eine generische Familie.
+ */
+function test_k2_4_familienAngewendet(css) {
+  const befunde = [];
+  const deklariert = new Set(fontFaces(css).map((f) => f.familie));
+  const regeln = cssRegeln(css).filter((r) => !/@font-face$/i.test(r.selektor))
+    .map((r) => ({ ...r, liste: familien(eigenschaft(r.inhalt, 'font-family') ?? '') }))
+    .filter((r) => r.liste.length);
+  const norm = (f) => f.toLowerCase().replace(/[\s_-]/g, '');
+  for (const [name, selektor] of [['Inter', /(^|[\s,])(body|html|\.font-sans)\b/], ['Bebas Neue', /\.font-display\b/]]) {
+    if (!deklariert.has(name)) befunde.push(`kein @font-face mit font-family ${name}`);
+    if (!regeln.some((r) => r.liste[0] === name && selektor.test(r.selektor))) befunde.push(`keine Regel ${selektor} setzt ${name} an erster Stelle`);
+  }
+  for (const f of deklariert) {
+    if (f !== 'Inter' && f !== 'Bebas Neue' && /inter|bebas/i.test(f)) befunde.push(`@font-face mit abweichendem Namen ${f}`);
+  }
+  for (const r of regeln) {
+    const nennt = r.liste.filter((f) => /^(inter|bebasneue)/.test(norm(f)));
+    for (const f of nennt) {
+      if (f !== 'Inter' && f !== 'Bebas Neue') befunde.push(`${r.selektor}: ${f} weicht von Inter bzw. Bebas Neue ab`);
+      else if (!deklariert.has(f)) befunde.push(`${r.selektor}: ${f} ohne @font-face`);
+    }
+    if (nennt.length && !GENERISCH.has(r.liste.at(-1).toLowerCase())) befunde.push(`${r.selektor}: font-family ${r.liste.join(', ')} endet nicht auf eine generische Familie`);
+  }
+  return [...new Set(befunde)];
+}
+
+/** Selbsttest K2.4 mit den drei Negativfällen aus dem Vertrag. */
+function selbsttest_k2_4_familienAngewendet() {
+  const faces = "@font-face{font-family:'Inter';src:url(/fonts/inter-latin.woff2)}@font-face{font-family:'Bebas Neue';src:url(/fonts/bebas-neue-latin.woff2)}";
+  const gut = "body{font-family:'Inter',sans-serif}.font-display{font-family:'Bebas Neue','Arial Black',sans-serif}";
+  assert.deepEqual(test_k2_4_familienAngewendet(faces + gut), [], 'k2.4: Selbsttest meldet die korrekte Vorlage');
+  for (const kaputt of [
+    gut + "@font-face{font-family:'Inter Variable';src:url(/fonts/inter-latin.woff2)}@font-face{font-family:'Bebas Neue';src:url(/fonts/bebas-neue-latin.woff2)}",
+    faces + "body{font-family:'Inter',sans-serif}.font-display{font-family:'BebasNeue',sans-serif}",
+    faces + "body{font-family:'Inter',sans-serif}.font-display{font-family:'Bebas Neue'}",
+  ]) {
+    assert.notDeepEqual(test_k2_4_familienAngewendet(kaputt), [], `k2.4: Selbsttest erkennt ${kaputt} nicht`);
+  }
+}
+
+/** Alle Attribute eines Tags als Map (Name klein), Attribut ohne Wert als ''. */
+function attribute(tag) {
+  const a = new Map();
+  for (const m of tag.replace(/^<\w+|\/?>$/g, '').matchAll(/([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+    a.set(m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? '');
+  }
+  return a;
+}
+
+/** K2.5 (rein): Preloads der Seiten gegen die @font-face-URLs. Gibt Befunde und die zu prüfenden URLs zurück. */
+function preloadBefunde(seiten, css, SITE) {
+  const befunde = [];
+  const imCss = new Set(fontFaces(css).map((f) => f.url && new URL(f.url, SITE).href));
+  const urls = new Set();
+  for (const [pfad, html] of Object.entries(seiten)) {
+    const preloads = [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => attribute(m[0]))
+      .filter((a) => (a.get('rel') ?? '').toLowerCase().split(/\s+/).includes('preload') && a.get('as') === 'font');
+    if (preloads.length < 1 || preloads.length > 2) befunde.push(`${pfad}: ${preloads.length} Schrift-Preloads statt 1 oder 2`);
+    const ziele = preloads.map((a) => new URL(a.get('href') ?? '', SITE));
+    if (!ziele.some((u) => u.href === `${SITE}/fonts/inter-latin.woff2`)) befunde.push(`${pfad}: kein Preload auf /fonts/inter-latin.woff2`);
+    preloads.forEach((a, i) => {
+      const href = a.get('href');
+      if (!imCss.has(ziele[i].href)) befunde.push(`${pfad}: Preload ${href} steht in keinem @font-face`);
+      if (/-latin-ext\.woff2$/.test(ziele[i].pathname)) befunde.push(`${pfad}: Preload ${href} lädt latin-ext vorab`);
+      if (a.get('type') !== 'font/woff2') befunde.push(`${pfad}: Preload ${href} ohne type="font/woff2"`);
+      if (!a.has('crossorigin')) befunde.push(`${pfad}: Preload ${href} ohne crossorigin`);
+      urls.add(ziele[i].href);
+    });
+  }
+  return { befunde, urls: [...urls] };
+}
+
+/** K2.5: Preloads passen zum CSS und antworten 200 mit font/woff2. */
+async function test_k2_5_preloadPasst(SITE, seiten, css) {
+  const { befunde, urls } = preloadBefunde(seiten, css, SITE);
+  assert.deepEqual(befunde, [], 'k2.5: Schrift-Preloads passen nicht');
+  for (const url of urls) {
+    const r = await fetch(url);
+    await r.arrayBuffer();
+    assert.equal(r.status, 200, `k2.5: Preload ${url} ergab ${r.status}`);
+    assert.equal(r.headers.get('content-type'), 'font/woff2', `k2.5: Preload ${url} mit Content-Type ${r.headers.get('content-type')}`);
+  }
+}
+
+/** Selbsttest K2.5 mit den vier Negativfällen aus dem Vertrag. */
+function selbsttest_k2_5_preloadPasst(SITE) {
+  const css = '@font-face{font-family:Inter;src:url(/fonts/inter-latin.woff2)}@font-face{font-family:Inter;src:url(/fonts/inter-latin-ext.woff2)}@font-face{font-family:Bebas Neue;src:url(/fonts/bebas-neue-latin.woff2)}';
+  const pl = (href, rest = 'type="font/woff2" crossorigin') => `<link rel="preload" href="${href}" as="font" ${rest} />`;
+  assert.deepEqual(preloadBefunde({ '/': pl('/fonts/inter-latin.woff2') }, css, SITE).befunde, [], 'k2.5: Selbsttest meldet den korrekten Preload');
+  for (const kaputt of [
+    pl('/fonts/inter-latin.woff2') + pl('/fonts/inter.woff2'),
+    pl('/fonts/inter-latin.woff2', 'type="font/woff2"'),
+    pl('/fonts/inter-latin.woff2') + pl('/fonts/inter-latin-ext.woff2'),
+    pl('/fonts/inter-latin.woff2') + pl('/fonts/bebas-neue-latin.woff2') + pl('/fonts/bebas-neue-latin.woff2'),
+  ]) {
+    assert.notDeepEqual(preloadBefunde({ '/': kaputt }, css, SITE).befunde, [], `k2.5: Selbsttest erkennt ${kaputt} nicht`);
+  }
+}
+
+/**
+ * K2.6: url()- und @import-Ziele im CSS, die nicht relativ, nicht SITE und
+ * (bei url) keine data:-URL sind. Gibt die fremden Ziele zurück.
+ */
+function test_k2_6_cssOhneFremdeZiele(css, SITE) {
+  const origin = new URL(SITE).origin;
+  const fremd = (ziel, dataErlaubt) => {
+    const t = ziel.trim();
+    if (dataErlaubt && /^data:/i.test(t)) return false;
+    if (!t.startsWith('//') && !/^[a-z][a-z0-9+.-]*:/i.test(t)) return false; // relativ
+    try { return new URL(t, origin).origin !== origin; } catch { return true; }
+  };
+  const ohneKommentar = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const treffer = [];
+  for (const m of ohneKommentar.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]*))\s*\)/gi)) {
+    const ziel = m[1] ?? m[2] ?? m[3];
+    if (fremd(ziel, true)) treffer.push(`url(${ziel})`);
+  }
+  for (const m of ohneKommentar.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) {
+    const ziel = m[1] ?? m[2];
+    if (fremd(ziel, false)) treffer.push(`@import ${ziel}`);
+  }
+  return treffer;
+}
+
+/** Selbsttest K2.6 mit den fünf Fragmenten aus dem Vertrag. */
+function selbsttest_k2_6_cssOhneFremdeZiele(SITE) {
+  for (const [fragment, anzahl] of [
+    ['@import url(//cdn.example.com/a.css);', 1],
+    [`@font-face{src:url(https://${FONT_CDN[1]}/s/x.woff2)}`, 1],
+    ['.x{background:url("https://example.org/b.png")}', 1],
+    ['.x{background:url(data:image/svg+xml;base64,AA==)}', 0],
+    ['@font-face{src:url(/fonts/inter-latin.woff2)}', 0],
+    [`@import "https://${FONT_CDN[0]}/css2?family=Inter";`, 1],
+    [`.x{background:url('${SITE}/a.png')}`, 0],
+  ]) {
+    assert.equal(test_k2_6_cssOhneFremdeZiele(fragment, SITE).length, anzahl, `k2.6: Selbsttest ${fragment} ergibt nicht ${anzahl} Treffer`);
+  }
+}
+
+/** fvar-Achse `tag` als { min, max } oder undefined. */
+function fvarAchse(tabellen, tag) {
+  const fvar = tabellen.get('fvar');
+  if (!fvar) return undefined;
+  const start = fvar.readUInt16BE(4);
+  const groesse = fvar.readUInt16BE(10);
+  for (let i = 0; i < fvar.readUInt16BE(8); i++) {
+    const o = start + i * groesse;
+    if (fvar.subarray(o, o + 4).toString('latin1') === tag) {
+      return { min: fvar.readInt32BE(o + 4) / 65536, max: fvar.readInt32BE(o + 12) / 65536 };
+    }
+  }
+  return undefined;
+}
+
+/** K2.7 (rein, CSS): Gewichte und Schnitte wie bei Google Fonts, kein font-synthesis: none. */
+function gewichteBefunde(css) {
+  const befunde = [];
+  const faces = fontFaces(css);
+  for (const [name, gewicht] of [['Inter', '100 900'], ['Bebas Neue', '400']]) {
+    const eigene = faces.filter((f) => f.familie === name);
+    if (eigene.length !== 2) befunde.push(`${name}: ${eigene.length} @font-face statt 2`);
+    for (const f of eigene) {
+      const w = (eigenschaft(f.inhalt, 'font-weight') ?? '').replace(/\s+/g, ' ');
+      if (w !== gewicht) befunde.push(`${name} (${f.url}): font-weight ${w || 'fehlt'} statt ${gewicht}`);
+      if (name === 'Inter' && eigenschaft(f.inhalt, 'font-style') !== 'normal') befunde.push(`${name} (${f.url}): font-style nicht normal`);
+    }
+  }
+  if (/font-synthesis\s*:\s*none/i.test(css)) befunde.push('CSS setzt font-synthesis: none');
+  return befunde;
+}
+
+/** K2.7 (rein, Dateien): Inter hat eine wght-Achse von höchstens 100 bis mindestens 900. */
+function achsenBefunde(dateien) {
+  const befunde = [];
+  for (const [name, bytes] of Object.entries(dateien)) {
+    const achse = fvarAchse(woff2Tabellen(bytes), 'wght');
+    if (!achse) befunde.push(`${name}: keine fvar-Tabelle mit wght-Achse`);
+    else if (achse.min > 100 || achse.max < 900) befunde.push(`${name}: wght ${achse.min} bis ${achse.max} deckt 100 bis 900 nicht`);
+  }
+  return befunde;
+}
+
+/** K2.7: Gewichte im CSS und wght-Achse der ausgelieferten Inter-Dateien. */
+async function test_k2_7_gewichteUndAchse(css, SITE) {
+  assert.deepEqual(gewichteBefunde(css), [], 'k2.7: Gewichte oder Schnitte weichen ab');
+  const dateien = {};
+  for (const name of ['inter-latin.woff2', 'inter-latin-ext.woff2']) {
+    const r = await fetch(`${SITE}/fonts/${name}`);
+    assert.equal(r.status, 200, `k2.7: /fonts/${name} ergab ${r.status}`);
+    dateien[name] = Buffer.from(await r.arrayBuffer());
+  }
+  assert.deepEqual(achsenBefunde(dateien), [], 'k2.7: Inter ist keine variable Schrift mit wght 100 bis 900');
+  // Negativfälle: statische Schrift ohne fvar, Inter auf 400, font-synthesis: none.
+  const bebas = Buffer.from(await (await fetch(`${SITE}/fonts/bebas-neue-latin.woff2`)).arrayBuffer());
+  assert.deepEqual(achsenBefunde({ 'inter-latin.woff2': bebas }), ['inter-latin.woff2: keine fvar-Tabelle mit wght-Achse'], 'k2.7: statische Schrift ohne fvar gilt als variabel');
+  selbsttest_k2_7_gewichte(css);
+}
+
+/** Selbsttest K2.7 (CSS) auf Basis des ausgelieferten CSS. */
+function selbsttest_k2_7_gewichte(css) {
+  assert.notDeepEqual(gewichteBefunde(css.replace(/font-weight:\s*100 900/, 'font-weight:400')), [], 'k2.7: Inter-Block mit font-weight 400 fällt nicht auf');
+  assert.notDeepEqual(gewichteBefunde(`${css}\nh1{font-synthesis:none}`), [], 'k2.7: font-synthesis: none fällt nicht auf');
 }
 
 /**
@@ -671,6 +3646,16 @@ async function ohneDaten(PORT) {
     await mkdir(path.dirname(quelle), { recursive: true });
     const platzhalter = '// darf sich nicht ändern';
     await writeFile(quelle, platzhalter);
+    // Karte 1430 K3.4: ein Entwurf (öffentlich unsichtbar) und ein Autor mit
+    // einem Namen, der aus Attribut oder JSON ausbrechen will.
+    await mkdir(path.join(ordner, 'public/data/posts'), { recursive: true });
+    await writeFile(path.join(ordner, 'public/data/posts/obrien.mdx'), [
+      '---', `title: ${JSON.stringify(BOESER_NAME)}`, 'description: "Entwurf für den Admin-Test"',
+      'publishDate: 2026-12-01T00:00:00.000Z', 'author: "admin"', 'category: "Test"', 'tags: []', 'draft: true', '---', '', 'Text.', '',
+    ].join('\n'));
+    await mkdir(path.join(ordner, 'public/data/authors'), { recursive: true });
+    await writeFile(path.join(ordner, 'public/data/authors/authors.json'),
+      JSON.stringify({ authors: [{ id: 'admin', name: 'Admin', bio: '' }, { id: 'obrien', name: BOESER_NAME, email: 'o@example.com', bio: '' }] }));
 
     const env = {
       ...process.env,
@@ -723,6 +3708,38 @@ async function ohneDaten(PORT) {
     const keks = anmeldung.headers.getSetCookie()
       .find((c) => c.startsWith('admin-session='))?.split(';')[0];
     assert.ok(keks, `Admin-Login ohne Session-Cookie (Status ${anmeldung.status})`);
+    // Karte 1430, Meilenstein 1 ohne Mess-ID, dazu das Theme-Skript der Admin-Seiten.
+    await pruefeCspMeilenstein1(SITE, 'ohneDaten', {
+      adminKeks: keks,
+      leere404: ['/blog/rueckbildung-1', '/fr/blog/rueckbildung-fr', '/he/blog/rueckbildung-he'],
+    });
+    // Karte 1430, Meilenstein 2: ohne Mess-ID nie eine Google-Freigabe, auch mit Cookie granted.
+    await pruefeFreigabeTabelle(SITE, 'ohneDaten', {
+      freiePfade: [],
+      leere404: ['/blog/rueckbildung-1', '/fr/blog/rueckbildung-fr', '/he/blog/rueckbildung-he'],
+      cwd: ordner,
+      env,
+    });
+    // Karte 1430, Meilenstein 3: Admin-Seiten mit Sitzung, auch mit Cookie granted.
+    await pruefeAdminMeilenstein3(SITE, keks, 'obrien');
+    // Karte 1492: ohne Mess-ID hängt keine Seite vom Cookie ab; frame-ancestors.
+    await test_k1_3_cacheUnabhaengig(SITE, 'ohneDaten', [...K1492_ABHAENGIG, ...K1492_OHNE_TEXTE]);
+    await test_k1_6_cacheUnbekannterPfad(SITE, 'ohneDaten', false);
+    await test_k3_1_frameAncestors(SITE, 'ohneDaten');
+    await test_k3_2_frameAncestorsAdmin(SITE, 'ohneDaten', keks);
+    // Karte 1493: Admin-Erkennung nach Pfadsegment, ohne Mess-ID, mit Admin-Sitzung.
+    await test_1493_k1_2_adminOhneSitzung(SITE, 'ohneDaten');
+    await test_1493_k1_3_adminMitSitzung(SITE, 'ohneDaten', keks);
+    await test_1493_k1_4_adminSchreibweisen(SITE, 'ohneDaten');
+    await test_1493_k1_4_punktSegmente(SITE, 'ohneDaten');
+    await test_1493_k1_5_loginOhneSchleife(SITE, 'ohneDaten');
+    await test_1493_k1_6_adminOhneEinwilligung(SITE, 'ohneDaten', keks);
+    await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'ohneDaten', keks);
+    await test_1493_k2_1_weitereOeffentliche(SITE, 'ohneDaten', keks);
+    await test_1493_k2_2_oeffentlicheCsp(SITE, 'ohneDaten', keks);
+    await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'ohneDaten', false);
+    await test_1493_k2_4_oeffentlicherCache(SITE, 'ohneDaten', false);
+    await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'ohneDaten', false, keks);
     const speichern = await fetch(`${SITE}/api/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: keks },
@@ -732,6 +3749,12 @@ async function ohneDaten(PORT) {
     assert.equal(await readFile(quelle, 'utf8'), platzhalter, 'POST /api/settings hat src/data/site-config.ts überschrieben');
     const gespeichert = JSON.parse(await readFile(path.join(ordner, 'public/data/settings/site-config.json'), 'utf8'));
     assert.equal(gespeichert.title, 'Gespeichert', 'Einstellungen landen nicht in site-config.json');
+    // Karte 1495: /page/2 ohne Beiträge 404 und cachebar; no-store unter /admin
+    // und /api. K3.3 endet mit GET /admin/logout, deshalb am Laufende.
+    await test_1495_k1_3_seitenGrenzen(SITE, 'ohneDaten', ['/page/2']);
+    await test_1495_k1_5_seiteCache(SITE, 'ohneDaten', false);
+    await test_1495_k3_4_apiKeinSpeicher(SITE, 'ohneDaten');
+    await test_1495_k3_3_adminKeinSpeicher(SITE, 'ohneDaten', keks);
 
     assert.doesNotMatch(log, /Cannot read properties of undefined/, `Server-Log: ${log}`);
     console.log('E2E ohne Daten bestanden: Startseite und /blog 200 trotz unvollständiger site-config.json, Canonical und robots.txt aus SITE_URL, Speichern lässt site-config.ts unverändert');
@@ -846,4 +3869,6 @@ await lauf('github', 4397, 'true');
 await lauf('files', 4393, 'false');
 await ohneDaten(4395);
 await urlsUndEinwilligung(4391);
+await seitenLauf1495(4387);
 await hinterProxy(4389);
+await buildWarnung();
