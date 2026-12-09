@@ -1824,6 +1824,7 @@ async function test_1493_k1_4_adminSchreibweisen(SITE, lauf) {
  */
 const K1493_PUNKT_PFADE = ['/admin/edit/..%2flogin', '/admin/edit/..%2f..%2fposts', '/admin/edit/%2e%2e%2flogin',
   '/%61dmin/posts%E0%A4%A'];
+K1493_PUNKT_PFADE.push('/admin/..%2f..%2fposts', '/%2561dmin');
 
 /** K1.4, Runde 2: istAdminPfad fail-closed auf jeder Dekodierstufe, Login-Ausnahme nur auf dem Rohpfad. */
 async function test_1493_k1_4_failClosedRegel() {
@@ -1882,6 +1883,156 @@ async function test_1493_k1_4_punktSegmente(SITE, lauf) {
   }
 }
 
+/**
+ * Karte 1508 K1.1: kodierte, doppelt kodierte, Punkt- und Backslash-Schreibweisen
+ * von Admin-Pfaden, roh gesendet (`\` bleibt `\`, fetch würde ihn zu `/` machen).
+ */
+const K1508_PFADE = ['/admin%2fposts', '/%2561dmin', '/%2561dmin/posts', '/admin/..%2f..%2fposts', '/admin\\posts',
+  '/\\admin/posts', '/%5Cadmin/posts'];
+
+/**
+ * Karte 1508 K1.1 bis K1.3: ohne Sitzung nie eine Admin-Seite. Erlaubt sind
+ * 302 auf /admin/login (dann CSP mit frame-ancestors 'none' ohne Google, K1.2,
+ * und ein Sprung auf eine bedienbare Login-Seite, K1.3), 404 ohne Location
+ * oder 400 ohne Location mit kurzem Text statt Seite (Astro lehnt vor der
+ * Middleware ab). Welcher der drei Ausgänge kommt, ist für den Schutz gleich.
+ */
+async function test_1508_k1_1_kodiertUndBackslash(SITE, lauf) {
+  for (const pfad of K1508_PFADE) {
+    for (const keks of [null, 'granted']) {
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      const fall = `${lauf} ${pfad}, Cookie ${keks ?? 'keins'}, Status ${antwort.status}, Location ${antwort.ort ?? 'keine'}`;
+      const anfang = antwort.text.slice(0, 200);
+      const login = antwort.status === 302 && antwort.ort === '/admin/login';
+      const abgelehnt = (antwort.status === 404 || antwort.status === 400) && antwort.ort === null;
+      assert.ok(login || abgelehnt, `1508 k1.1: ${fall}: erlaubt sind nur 302 auf /admin/login, 404 oder 400 ohne Location`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `1508 k1.1: ${fall}: Admin-Markup ohne Sitzung: ${anfang}`);
+      if (antwort.status === 400) {
+        assert.ok(antwort.text.trim().length > 0, `1508 k1.1: ${fall}: 400 mit leerem Körper`);
+        assert.doesNotMatch(antwort.text, /<(html|body|form|input)\b/i, `1508 k1.1: ${fall}: 400 mit HTML-Seite: ${anfang}`);
+      }
+      if (!login) continue;
+      assert.ok(antwort.csp, `1508 k1.2: ${fall}: Umleitung ohne CSP-Header`);
+      assert.deepEqual(pruefeFrameAncestors(antwort.csp, { admin: true }), [], `1508 k1.2: ${fall}: frame-ancestors nicht genau 'none': ${antwort.csp}`);
+      assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `1508 k1.2: ${fall}: Google im CSP-Header: ${antwort.csp}`);
+      const ziel = await k1493RohAbruf(SITE, antwort.ort, k1492Keks(null, keks));
+      const zielFall = `${fall}, Ziel ${antwort.ort} Status ${ziel.status}, Location ${ziel.ort ?? 'keine'}`;
+      const zielAnfang = ziel.text.slice(0, 200);
+      assert.equal(ziel.status, 200, `1508 k1.3: ${zielFall}: Login-Seite nicht mit 200 erreichbar (Schleife?)`);
+      assert.equal(ziel.ort, null, `1508 k1.3: ${zielFall}: Login-Seite leitet weiter`);
+      assert.match(ziel.text, /<form\b[^>]*method="POST"/i, `1508 k1.3: ${zielFall}: kein Formular mit method="POST": ${zielAnfang}`);
+      assert.match(ziel.text, /<input\b[^>]*type="email"/, `1508 k1.3: ${zielFall}: kein E-Mail-Feld: ${zielAnfang}`);
+      assert.match(ziel.text, /<input\b[^>]*type="password"/, `1508 k1.3: ${zielFall}: kein Passwortfeld: ${zielAnfang}`);
+      assert.match(ziel.text, /<button\b[^>]*type="submit"/, `1508 k1.3: ${zielFall}: kein Absende-Knopf: ${zielAnfang}`);
+    }
+  }
+}
+
+/**
+ * Karte 1508 K1.4: /administrator-faq und kodiert /%61dministrator-faq bleiben
+ * die öffentliche 404-Seite (CSP 'self', kein Login), /admin/login bleibt ohne
+ * Sitzung direkt erreichbar.
+ */
+async function test_1508_k1_4_oeffentlichUndLogin(SITE, lauf) {
+  for (const pfad of ['/administrator-faq', '/%61dministrator-faq']) {
+    for (const keks of [null, 'granted']) {
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      const fall = `${lauf} ${pfad}, Cookie ${keks ?? 'keins'}, Status ${antwort.status}, Location ${antwort.ort ?? 'keine'}`;
+      const anfang = antwort.text.slice(0, 200);
+      assert.equal(antwort.status, 404, `1508 k1.4: ${fall}: öffentliche Seite nicht als 404`);
+      assert.equal(antwort.ort, null, `1508 k1.4: ${fall}: öffentliche Seite leitet weiter`);
+      assert.ok(antwort.csp, `1508 k1.4: ${fall}: ohne CSP-Header`);
+      assert.deepEqual(pruefeFrameAncestors(antwort.csp), [], `1508 k1.4: ${fall}: frame-ancestors nicht genau 'self': ${antwort.csp}`);
+      assert.match(antwort.text, /<h1\b[^>]*>\s*404\s*<\/h1>/, `1508 k1.4: ${fall}: <h1> mit 404 fehlt: ${anfang}`);
+      assert.doesNotMatch(antwort.text, /type="password"/, `1508 k1.4: ${fall}: Passwortfeld auf der öffentlichen Seite: ${anfang}`);
+      assert.doesNotMatch(antwort.text, /Admin Login/, `1508 k1.4: ${fall}: Admin Login auf der öffentlichen Seite: ${anfang}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `1508 k1.4: ${fall}: Admin-Markup auf der öffentlichen Seite: ${anfang}`);
+    }
+  }
+  const login = await k1493RohAbruf(SITE, '/admin/login', null);
+  const fall = `${lauf} /admin/login, Cookie keins, Status ${login.status}, Location ${login.ort ?? 'keine'}`;
+  assert.equal(login.status, 200, `1508 k1.4: ${fall}: Login ohne Sitzung nicht erreichbar`);
+  assert.equal(login.ort, null, `1508 k1.4: ${fall}: Login ohne Sitzung leitet weiter`);
+}
+
+// --- Karte 1515: Punkt-Schreibweisen /./admin und /x/../admin per HTTP ---------
+
+/** Karte 1515 K1.1: Punkt-Schreibweisen von Admin-Pfaden, roh gesendet (fetch würde ./ und ../ auflösen). */
+const K1515_PFADE = ['/./admin/posts', '/x/../admin/posts', '/./admin', '/x/../admin'];
+
+/** Karte 1515: erste 200 Zeichen eines Antworttexts, einzeilig. */
+function k1515Anfang(text) {
+  return text.slice(0, 200).replace(/\s+/g, ' ');
+}
+
+/**
+ * Karte 1515 K1.1, K1.2, K1.4: ohne Sitzung nie eine Admin-Seite. Erlaubt sind
+ * 302 auf /admin/login (dann CSP mit frame-ancestors 'none' ohne Google und ein
+ * Sprung auf eine bedienbare Login-Seite), 404 ohne Location oder 400 ohne
+ * Location mit kurzem Text statt Seite. Mindestens eine 302 je Lauf, damit die
+ * Login- und CSP-Prüfung nicht leer läuft. Die Ausgangszeile steht vor den
+ * Prüfungen im Log, damit sie auch bei einem Fehlschlag lesbar ist.
+ */
+async function test_1515_k1_1_punktPfade(SITE, lauf) {
+  const ergebnisse = [];
+  for (const pfad of K1515_PFADE) {
+    for (const keks of [null, 'granted']) {
+      ergebnisse.push({ pfad, keks, antwort: await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks)) });
+    }
+  }
+  console.log(`1515 ausgang ${lauf}: ${ergebnisse.map(({ pfad, keks, antwort }) => `${pfad} [${keks ?? 'keins'}] -> ${antwort.status} ${antwort.ort || '-'}`).join(' | ')}`);
+  let umgeleitet = 0;
+  for (const { pfad, keks, antwort } of ergebnisse) {
+    const fall = `${lauf} ${JSON.stringify(pfad)}, Cookie ${keks ?? 'keins'}, Status ${antwort.status}, Location ${antwort.ort ?? 'keine'}`;
+    const anfang = k1515Anfang(antwort.text);
+    const login = antwort.status === 302 && antwort.ort === '/admin/login';
+    const abgelehnt = (antwort.status === 404 || antwort.status === 400) && antwort.ort === null;
+    assert.ok(login || abgelehnt, `1515 k1.1: ${fall}: erlaubt sind nur 302 auf /admin/login, 404 oder 400 ohne Location`);
+    assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `1515 k1.1: ${fall}: Admin-Markup ohne Sitzung: ${anfang}`);
+    if (antwort.status === 400) {
+      assert.ok(antwort.text.trim().length > 0, `1515 k1.1: ${fall}: 400 mit leerem Körper`);
+      assert.doesNotMatch(antwort.text, /<(html|body|form|input)\b/i, `1515 k1.1: ${fall}: 400 mit HTML-Seite: ${anfang}`);
+    }
+    if (!login) continue;
+    umgeleitet++;
+    assert.ok(antwort.csp, `1515 k1.2: ${fall}: Umleitung ohne CSP-Header`);
+    assert.deepEqual(pruefeFrameAncestors(antwort.csp, { admin: true }), [], `1515 k1.2: ${fall}: frame-ancestors nicht genau 'none': ${antwort.csp}`);
+    assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `1515 k1.2: ${fall}: Google im CSP-Header: ${antwort.csp}`);
+    const ziel = await k1493RohAbruf(SITE, antwort.ort, k1492Keks(null, keks));
+    const zielFall = `${fall}, Ziel ${antwort.ort} Status ${ziel.status}, Location ${ziel.ort ?? 'keine'}`;
+    const zielAnfang = k1515Anfang(ziel.text);
+    assert.equal(ziel.status, 200, `1515 k1.2: ${zielFall}: Login-Seite nicht mit 200 erreichbar (Schleife?)`);
+    assert.equal(ziel.ort, null, `1515 k1.2: ${zielFall}: Login-Seite leitet weiter`);
+    assert.match(ziel.text, /<form\b[^>]*method="POST"/i, `1515 k1.2: ${zielFall}: kein Formular mit method="POST": ${zielAnfang}`);
+    assert.match(ziel.text, /<input\b[^>]*type="email"/, `1515 k1.2: ${zielFall}: kein E-Mail-Feld: ${zielAnfang}`);
+    assert.match(ziel.text, /<input\b[^>]*type="password"/, `1515 k1.2: ${zielFall}: kein Passwortfeld: ${zielAnfang}`);
+    assert.match(ziel.text, /<button\b[^>]*type="submit"/, `1515 k1.2: ${zielFall}: kein Absende-Knopf: ${zielAnfang}`);
+  }
+  assert.ok(umgeleitet >= 1, `1515 k1.4: ${lauf}: kein Pfad aus K1515_PFADE mit 302, K1.2 wäre leer`);
+}
+
+/**
+ * Karte 1515 K1.3: /administrator-faq in Punkt-Schreibweise bleibt die
+ * öffentliche 404-Seite (CSP 'self', kein Login, kein Admin-Inhalt).
+ */
+async function test_1515_k1_3_oeffentlich(SITE, lauf) {
+  for (const pfad of ['/./administrator-faq', '/x/../administrator-faq']) {
+    for (const keks of [null, 'granted']) {
+      const antwort = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      const fall = `${lauf} ${JSON.stringify(pfad)}, Cookie ${keks ?? 'keins'}, Status ${antwort.status}, Location ${antwort.ort ?? 'keine'}`;
+      const anfang = k1515Anfang(antwort.text);
+      assert.equal(antwort.status, 404, `1515 k1.3: ${fall}: öffentliche Seite nicht als 404`);
+      assert.equal(antwort.ort, null, `1515 k1.3: ${fall}: öffentliche Seite leitet weiter`);
+      assert.ok(antwort.csp, `1515 k1.3: ${fall}: ohne CSP-Header`);
+      assert.deepEqual(pruefeFrameAncestors(antwort.csp), [], `1515 k1.3: ${fall}: frame-ancestors nicht genau 'self': ${antwort.csp}`);
+      assert.match(antwort.text, /<h1\b[^>]*>\s*404\s*<\/h1>/, `1515 k1.3: ${fall}: <h1> mit 404 fehlt: ${anfang}`);
+      assert.doesNotMatch(antwort.text, /type="password"/, `1515 k1.3: ${fall}: Passwortfeld auf der öffentlichen Seite: ${anfang}`);
+      assert.doesNotMatch(antwort.text, /Admin Login/, `1515 k1.3: ${fall}: Admin Login auf der öffentlichen Seite: ${anfang}`);
+      assert.doesNotMatch(antwort.text, K1493_ADMIN_MARKUP, `1515 k1.3: ${fall}: Admin-Markup auf der öffentlichen Seite: ${anfang}`);
+    }
+  }
+}
+
 /** K2.1, Runde 2: /admin-tipps und /adminx sind öffentlich wie /administrator-faq (404, kein Login, CSP 'self'). */
 async function test_1493_k2_1_weitereOeffentliche(SITE, lauf, adminKeks = null) {
   for (const pfad of ['/admin-tipps', '/adminx']) {
@@ -1930,12 +2081,168 @@ async function test_1493_k1_6_adminOhneEinwilligung(SITE, lauf, adminKeks = null
     assert.doesNotMatch(antwort.csp, GOOGLE_IM_KOPF, `${fall}: Google im CSP-Header: ${antwort.csp}`);
     assert.doesNotMatch(antwort.text, /<script\b[^>]*\bdata-ga-frei=/, `${fall}: Google-Freigabe auf einer Admin-Seite`);
     if (pfad === '/admin/login') {
-      // login.astro nutzt BaseLayout, CookieConsent rendert dort mit Mess-ID
-      // die Abfrage wie vor dieser Karte (außerhalb der Dateigrenze, Vertrag
-      // v002 K1.6); Pflicht ist hier: keine Freigabe, kein Google im Header.
+      // Seit Karte 1500 zeigt /admin/login keine Abfrage mehr; die strengere
+      // Prüfung (alle Cookie-Stände, Fußknopf, CSP) steht in
+      // test_1500_k1_2_loginOhneEinwilligung.
       continue;
     }
     assert.doesNotMatch(antwort.text, /data-consent data-ga-id/, `${fall}: Einwilligungsabfrage auf einer Admin-Seite`);
+  }
+}
+
+// --- Karte 1500: keine Einwilligungsabfrage auf /admin/login ------------------
+
+/** K1.2: Merkmale der Einwilligungsabfrage und von Google, die auf /admin/login fehlen. */
+const K1500_MERKMALE = ['consent-banner', 'id="consent-', 'aria-labelledby="consent-title"', 'aria-describedby="consent-text"',
+  '<script data-consent', 'data-ga-id', 'data-ga-frei', 'data-consent-open', 'googletagmanager'];
+/** K1.5: öffentliche Pfade, die ihre Abfrage behalten (auch mit Admin-Wortanfang). */
+const K1500_OEFFENTLICH = ['/', '/blog/rueckbildung-1', '/404', '/about', '/administrator-faq', '/admins', '/admin-hilfe',
+  '/admin-tipps', '/adminx', '/de/blog/category/rueckbildung-tipps'];
+
+/** K1.2/K1.4: Merkmale aus K1500_MERKMALE, die im Text stehen. */
+function k1500Merkmale(text) {
+  return K1500_MERKMALE.filter((m) => text.includes(m));
+}
+
+/** Link-Bereich des Fußes (Blog, About, ggf. Cookie-Einstellungen) oder null. */
+function k1500FussLinks(text) {
+  return text.match(/<div class="flex flex-wrap justify-center gap-3[^"]*">([\s\S]*?)<\/div>/)?.[1] ?? null;
+}
+
+/**
+ * K1.2: /admin/login ohne Sitzung zeigt bei jedem Cookie-Stand keine Abfrage
+ * und kein Google, die CSP ist streng und der Text hängt nicht vom Cookie ab.
+ */
+async function test_1500_k1_2_loginOhneEinwilligung(SITE, lauf) {
+  const texte = [];
+  for (const keks of K1492_KEKSE) {
+    const fall = `${lauf} /admin/login, Cookie ${keks ?? 'keins'}`;
+    const antwort = await k1493RohAbruf(SITE, '/admin/login', k1492Keks(null, keks));
+    assert.equal(antwort.status, 200, `1500 k1.2: ${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+    assert.deepEqual(k1500Merkmale(antwort.text), [], `1500 k1.2: ${fall}: Einwilligungsabfrage oder Google im Text`);
+    assert.deepEqual(gaAnfragen(antwort.text), [], `1500 k1.2: ${fall}: lädt Google Analytics`);
+    const kopf = cspKopf({ status: antwort.status, headers: new Headers(antwort.csp ? { 'content-security-policy': antwort.csp } : {}) }, fall);
+    assert.doesNotMatch(kopf, GOOGLE_IM_KOPF, `1500 k1.2: ${fall}: Google im CSP-Header: ${kopf}`);
+    assert.deepEqual(pruefeRichtlinie(kopf, { freigabe: false }), [], `1500 k1.2: ${fall}: Richtlinie ${kopf}`);
+    assert.deepEqual(pruefeFrameAncestors(kopf, { admin: true }), [], `1500 k1.2: ${fall}: frame-ancestors ${kopf}`);
+    assert.deepEqual(inlineSkripteGedeckt(antwort.text, kopf, SITE), [], `1500 k1.2: ${fall}: Inline-Skripte nicht gedeckt`);
+    texte.push(antwort.text);
+  }
+  for (const [i, keks] of K1492_KEKSE.entries()) {
+    assert.equal(texte[i], texte[0], `1500 k1.2: ${lauf} /admin/login, Cookie ${keks ?? 'keins'}: Text weicht vom Text ohne Cookie ab`);
+  }
+}
+
+/** K1.3: Login-Seite mit Formular, Theme-Skript und Fuß ohne verwaistes Trennzeichen. */
+async function test_1500_k1_3_loginBenutzbar(SITE, lauf, mitMessId) {
+  const TRENNER = /<span class="text-text-muted\/50">•<\/span>/g;
+  const fall = `${lauf} /admin/login, Cookie keins`;
+  const { status, text } = await k1493RohAbruf(SITE, '/admin/login', null);
+  assert.equal(status, 200, `1500 k1.3: ${fall} ergab ${status}`);
+  assert.match(text, /<h1\b[^>]*>\s*Admin Login\s*<\/h1>/, `1500 k1.3: ${fall}: <h1> mit Admin Login fehlt`);
+  assert.match(text, /<form\b[^>]*method="POST"/i, `1500 k1.3: ${fall}: Formular mit method="POST" fehlt`);
+  assert.match(text, /<input\b(?=[^>]*type="email")(?=[^>]*name="email")[^>]*>/, `1500 k1.3: ${fall}: E-Mail-Feld fehlt`);
+  assert.match(text, /<label\b[^>]*for="email"/, `1500 k1.3: ${fall}: Label für email fehlt`);
+  assert.match(text, /<input\b(?=[^>]*type="password")(?=[^>]*name="password")[^>]*>/, `1500 k1.3: ${fall}: Passwortfeld fehlt`);
+  assert.match(text, /<label\b[^>]*for="password"/, `1500 k1.3: ${fall}: Label für password fehlt`);
+  assert.match(text, /<button\b[^>]*type="submit"/, `1500 k1.3: ${fall}: Absende-Knopf fehlt`);
+  pruefeThemeVorRender(text, `1500 k1.3: ${fall}`);
+  const fuss = text.match(/<footer[\s\S]*?<\/footer>/)?.[0] ?? '';
+  assert.ok(fuss, `1500 k1.3: ${fall}: Fuß fehlt`);
+  for (const ziel of ['/blog', '/about']) assert.ok(fuss.includes(`href="${ziel}"`), `1500 k1.3: ${fall}: Fuß ohne href="${ziel}"`);
+  const links = k1500FussLinks(text);
+  assert.ok(links !== null, `1500 k1.3: ${fall}: Link-Bereich des Fußes fehlt`);
+  assert.equal((links.match(TRENNER) ?? []).length, 1, `1500 k1.3: ${fall}: Zahl der Trennzeichen im Fuß nicht 1: ${links}`);
+  const nachAbout = links.slice(links.indexOf('href="/about"'));
+  assert.doesNotMatch(nachAbout, /<span|<button/, `1500 k1.3: ${fall}: nach About steht noch ein Trennzeichen oder Knopf: ${nachAbout}`);
+  const about = await k1493RohAbruf(SITE, '/about', null);
+  const aboutLinks = k1500FussLinks(about.text) ?? '';
+  const erwartet = mitMessId ? 2 : 1;
+  assert.equal((aboutLinks.match(TRENNER) ?? []).length, erwartet, `1500 k1.3: ${lauf} /about, Cookie keins: Zahl der Trennzeichen im Fuß nicht ${erwartet}: ${aboutLinks}`);
+}
+
+/** K1.4: /admin/login?x=1, /admin/login/ und /ADMIN/LOGIN ohne Abfrage, ohne Schleife. */
+async function test_1500_k1_4_loginVarianten(SITE, lauf) {
+  const query = await k1493RohAbruf(SITE, '/admin/login?x=1', null);
+  assert.equal(query.status, 200, `1500 k1.4: ${lauf} /admin/login?x=1, Cookie keins ergab ${query.status}`);
+  assert.deepEqual(k1500Merkmale(query.text), [], `1500 k1.4: ${lauf} /admin/login?x=1, Cookie keins: Abfrage oder Google im Text`);
+  for (const start of ['/admin/login/', '/ADMIN/LOGIN']) {
+    const kette = [];
+    let pfad = start;
+    for (let abruf = 0; abruf < 4; abruf++) {
+      assert.ok(!kette.some((k) => k.pfad === pfad), `1500 k1.4: ${lauf} ${start}, Cookie keins: Schleife ${JSON.stringify(kette)}`);
+      const antwort = await k1493RohAbruf(SITE, pfad, null);
+      kette.push({ pfad, status: antwort.status, ort: antwort.ort });
+      assert.doesNotMatch(antwort.text, /consent-banner|data-consent|data-ga-id/, `1500 k1.4: ${lauf} ${pfad} (ab ${start}), Cookie keins: Abfrage in der Kette`);
+      if (antwort.status < 300 || antwort.status >= 400) {
+        assert.deepEqual(k1500Merkmale(antwort.text), [], `1500 k1.4: ${lauf} ${pfad} (ab ${start}), Cookie keins: Abfrage oder Google im Ziel`);
+        break;
+      }
+      assert.ok(antwort.ort, `1500 k1.4: ${lauf} ${pfad} (ab ${start}), Cookie keins: ${antwort.status} ohne Location`);
+      pfad = antwort.ort;
+    }
+    assert.ok(kette.length - 1 <= 3, `1500 k1.4: ${lauf} ${start}, Cookie keins: mehr als drei Sprünge ${JSON.stringify(kette)}`);
+    assert.equal(kette.length, 2, `1500 k1.4: ${lauf} ${start}, Cookie keins: nicht genau eine Umleitung ${JSON.stringify(kette)}`);
+    assert.equal(kette[0].ort, '/admin/login', `1500 k1.4: ${lauf} ${start}, Cookie keins: leitet auf ${kette[0].ort}`);
+    assert.equal(kette[1].status, 200, `1500 k1.4: ${lauf} ${start}, Cookie keins: Ziel ergab ${kette[1].status}`);
+  }
+}
+
+/** K1.5: öffentliche Pfade fragen mit Mess-ID wie bisher, ohne Mess-ID nie. */
+async function test_1500_k1_5_oeffentlichMitAbfrage(SITE, lauf, mitMessId) {
+  for (const pfad of K1500_OEFFENTLICH) {
+    for (const keks of K1492_KEKSE) {
+      const fall = `${lauf} ${pfad}, Cookie ${keks ?? 'keins'}`;
+      const { text } = await k1493RohAbruf(SITE, pfad, k1492Keks(null, keks));
+      if (!mitMessId) {
+        assert.doesNotMatch(text, /consent-banner|data-consent|googletagmanager/, `1500 k1.5: ${fall}: Abfrage oder Google ohne Mess-ID`);
+        continue;
+      }
+      const skripte = text.match(/<script data-consent\b[^>]*>/g) ?? [];
+      assert.equal(skripte.length, 1, `1500 k1.5: ${fall}: nicht genau ein <script data-consent>`);
+      assert.match(skripte[0], /data-ga-id="G-E2ETEST"/, `1500 k1.5: ${fall}: <script data-consent> ohne data-ga-id="G-E2ETEST"`);
+      assert.ok(text.includes('id="consent-banner"'), `1500 k1.5: ${fall}: id="consent-banner" fehlt`);
+      assert.equal((text.match(/<button type="button" data-consent-open/g) ?? []).length, 1, `1500 k1.5: ${fall}: nicht genau ein Fußknopf data-consent-open`);
+      assert.deepEqual(gaAnfragen(text), [], `1500 k1.5: ${fall}: lädt Google Analytics im HTML`);
+      assert.equal(/\bdata-ga-frei\b/.test(skripte[0]), keks === 'granted', `1500 k1.5: ${fall}: data-ga-frei passt nicht zum Cookie`);
+    }
+  }
+}
+
+/** K1.6: Admin-Seiten mit Sitzung ohne Abfrage; ohne Sitzung weiter 302 auf den Login. */
+async function test_1500_k1_6_adminMitSitzung(SITE, lauf, adminKeks) {
+  for (const pfad of CSP_ADMIN_PFADE) {
+    const fall = `${lauf} ${pfad} mit Sitzung, Cookie keins`;
+    const antwort = await k1493RohAbruf(SITE, pfad, adminKeks);
+    assert.equal(antwort.status, 200, `1500 k1.6: ${fall} ergab ${antwort.status} ${antwort.ort ?? ''}`);
+    assert.doesNotMatch(antwort.text, /consent-banner|data-consent/, `1500 k1.6: ${fall}: Einwilligungsabfrage auf einer Admin-Seite`);
+  }
+  const ohne = await k1493RohAbruf(SITE, '/admin/posts', null);
+  assert.equal(ohne.status, 302, `1500 k1.6: ${lauf} /admin/posts ohne Sitzung, Cookie keins ergab ${ohne.status}`);
+  assert.equal(ohne.ort, '/admin/login', `1500 k1.6: ${lauf} /admin/posts ohne Sitzung, Cookie keins leitet auf ${ohne.ort}`);
+}
+
+/** K1.8: abgelehnter Login zeigt das Formular erneut, ohne Abfrage und ohne Session-Cookie. */
+async function test_1500_k1_8_loginFehlversuch(SITE, lauf, mitZugang) {
+  const { port } = new URL(SITE);
+  const meldung = mitZugang ? 'Invalid email or password' : 'Admin access not configured';
+  for (const keks of [null, 'granted']) {
+    const fall = `${lauf} POST /admin/login mit falsch-1500, Cookie ${keks ?? 'keins'}`;
+    const antwort = await fetch(`${SITE}/admin/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { Origin: `http://localhost:${port}`, ...(keks ? { Cookie: k1492Keks(null, keks) } : {}) },
+      body: new URLSearchParams({ email: 'admin@example.com', password: 'falsch-1500' }),
+    });
+    const text = await antwort.text();
+    assert.equal(antwort.status, 200, `1500 k1.8: ${fall} ergab ${antwort.status}`);
+    assert.ok(!antwort.headers.getSetCookie().some((c) => c.startsWith('admin-session=')), `1500 k1.8: ${fall}: setzt ein admin-session-Cookie`);
+    assert.match(text, /<form\b[^>]*method="POST"/i, `1500 k1.8: ${fall}: Formular fehlt`);
+    assert.ok(text.includes(meldung), `1500 k1.8: ${fall}: Meldung "${meldung}" fehlt`);
+    assert.doesNotMatch(text, /consent-banner|<script data-consent|data-ga-id|data-consent-open/, `1500 k1.8: ${fall}: Einwilligungsabfrage im Text`);
+    const kopf = antwort.headers.get('content-security-policy') ?? '';
+    assert.ok(kopf, `1500 k1.8: ${fall}: ohne CSP-Header`);
+    assert.doesNotMatch(kopf, GOOGLE_IM_KOPF, `1500 k1.8: ${fall}: Google im CSP-Header: ${kopf}`);
   }
 }
 
@@ -2946,7 +3253,7 @@ async function urlsUndEinwilligung(PORT) {
 
     // --- K3.4: Widerruf auf jeder übersetzten Seite mit Footer ----------------
     const uebersetzt = {};
-    for (const pfad of ['/', '/blog/rueckbildung-1', '/404', '/about', '/admin/login', '/de/blog/category/rueckbildung-tipps']) {
+    for (const pfad of ['/', '/blog/rueckbildung-1', '/404', '/about', '/de/blog/category/rueckbildung-tipps']) {
       const html = (await holen(pfad)).text;
       uebersetzt[pfad] = html;
       assert.equal((html.match(/<button type="button" data-consent-open/g) ?? []).length, 1, `k3.4: ${pfad} ohne genau einen Footer-Button data-consent-open`);
@@ -3016,14 +3323,24 @@ async function urlsUndEinwilligung(PORT) {
     await test_1493_k1_4_adminSchreibweisen(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_4_failClosedRegel();
     await test_1493_k1_4_punktSegmente(SITE, 'urlsUndEinwilligung');
+    await test_1508_k1_1_kodiertUndBackslash(SITE, 'urlsUndEinwilligung');
+    await test_1508_k1_4_oeffentlichUndLogin(SITE, 'urlsUndEinwilligung');
+    await test_1515_k1_1_punktPfade(SITE, 'urlsUndEinwilligung');
+    await test_1515_k1_3_oeffentlich(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_5_loginOhneSchleife(SITE, 'urlsUndEinwilligung');
     await test_1493_k1_6_adminOhneEinwilligung(SITE, 'urlsUndEinwilligung');
+    await test_1500_k1_2_loginOhneEinwilligung(SITE, 'urlsUndEinwilligung');
+    await test_1500_k1_3_loginBenutzbar(SITE, 'urlsUndEinwilligung', true);
+    await test_1500_k1_4_loginVarianten(SITE, 'urlsUndEinwilligung');
+    await test_1500_k1_5_oeffentlichMitAbfrage(SITE, 'urlsUndEinwilligung', true);
+    await test_1500_k1_8_loginFehlversuch(SITE, 'urlsUndEinwilligung', false);
     await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_1_weitereOeffentliche(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_2_oeffentlicheCsp(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'urlsUndEinwilligung', true);
     await test_1493_k2_4_oeffentlicherCache(SITE, 'urlsUndEinwilligung', true);
     await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'urlsUndEinwilligung', true);
+    await test_1496_k2_4_englisch(SITE, 'urlsUndEinwilligung');
     await test_1493_k2_6_einwilligungBedienbar(SITE);
 
     // --- Karte 1495: /page/2 bei nur einer Seite, script-src nur www, no-store unter /admin und /api ---
@@ -3732,14 +4049,28 @@ async function ohneDaten(PORT) {
     await test_1493_k1_3_adminMitSitzung(SITE, 'ohneDaten', keks);
     await test_1493_k1_4_adminSchreibweisen(SITE, 'ohneDaten');
     await test_1493_k1_4_punktSegmente(SITE, 'ohneDaten');
+    await test_1508_k1_1_kodiertUndBackslash(SITE, 'ohneDaten');
+    await test_1508_k1_4_oeffentlichUndLogin(SITE, 'ohneDaten');
+    await test_1515_k1_1_punktPfade(SITE, 'ohneDaten');
+    await test_1515_k1_3_oeffentlich(SITE, 'ohneDaten');
     await test_1493_k1_5_loginOhneSchleife(SITE, 'ohneDaten');
     await test_1493_k1_6_adminOhneEinwilligung(SITE, 'ohneDaten', keks);
+    await test_1500_k1_2_loginOhneEinwilligung(SITE, 'ohneDaten');
+    await test_1500_k1_3_loginBenutzbar(SITE, 'ohneDaten', false);
+    await test_1500_k1_4_loginVarianten(SITE, 'ohneDaten');
+    await test_1500_k1_5_oeffentlichMitAbfrage(SITE, 'ohneDaten', false);
+    await test_1500_k1_6_adminMitSitzung(SITE, 'ohneDaten', keks);
+    await test_1500_k1_8_loginFehlversuch(SITE, 'ohneDaten', true);
     await test_1493_k2_1_oeffentlichAdminAehnlich(SITE, 'ohneDaten', keks);
     await test_1493_k2_1_weitereOeffentliche(SITE, 'ohneDaten', keks);
     await test_1493_k2_2_oeffentlicheCsp(SITE, 'ohneDaten', keks);
     await test_1493_k2_3_oeffentlicheEinwilligung(SITE, 'ohneDaten', false);
     await test_1493_k2_4_oeffentlicherCache(SITE, 'ohneDaten', false);
     await test_1493_k2_5_oeffentlicheSeiteInhalt(SITE, 'ohneDaten', false, keks);
+    // Karte 1496: englische 404-Seite unverändert, Aufbau, kein lang im Block.
+    await test_1496_k2_4_englisch(SITE, 'ohneDaten');
+    await test_1496_k2_5_struktur(SITE, 'ohneDaten');
+    await test_1496_k2_6_langVerteilung(SITE, 'ohneDaten', null);
     const speichern = await fetch(`${SITE}/api/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: keks },
@@ -3862,6 +4193,462 @@ async function hinterProxy(PORT) {
   }
 }
 
+// --- Karte 1496: übersetzbare 404-Seite (DE/EN) ---------------------------
+
+/** 1496: die eingebauten Texte, wie sie im Vertrag (K1.1) stehen. */
+function k1496Eingebaut() {
+  return {
+    en: {
+      title: '404 - Page Not Found',
+      description: "The page you're looking for doesn't exist. Explore the blog instead.",
+      heading: 'Page Not Found',
+      text: "Sorry, the page you're looking for doesn't exist or has been moved.",
+      home: 'Go Home', blog: 'Browse Blog', about: 'About', why: 'Why Am I Seeing This Page?',
+      reasons: [
+        { title: 'Broken Link', text: 'You might have clicked on a broken or outdated link. Some URLs may have changed.' },
+        { title: 'Typing Error', text: "Check the URL in your browser's address bar for any typos." },
+        { title: 'Content Moved', text: 'The page might have moved to a new location or been removed.' },
+        { title: 'Search Instead', text: "Try searching for what you're looking for using the blog navigation." },
+        { title: 'Bookmark Issue', text: 'If you used an old bookmark, the page structure might have changed.' },
+        { title: 'Pro Tip', text: 'Explore our {blog} or return to the {home}.' },
+      ],
+      tipBlog: 'latest blog posts', tipHome: 'homepage',
+    },
+    de: {
+      title: '404 - Seite nicht gefunden',
+      description: 'Die gesuchte Seite gibt es nicht. Stöbern Sie stattdessen im Blog.',
+      heading: 'Seite nicht gefunden',
+      text: 'Die gesuchte Seite gibt es leider nicht oder sie wurde verschoben.',
+      home: 'Zur Startseite', blog: 'Zum Blog', about: 'Über uns', why: 'Warum sehe ich diese Seite?',
+      reasons: [
+        { title: 'Defekter Link', text: 'Sie haben vielleicht einen defekten oder veralteten Link angeklickt. Manche Adressen haben sich geändert.' },
+        { title: 'Tippfehler', text: 'Prüfen Sie die Adresse in der Adresszeile Ihres Browsers auf Tippfehler.' },
+        { title: 'Inhalt verschoben', text: 'Die Seite wurde vielleicht verschoben oder entfernt.' },
+        { title: 'Stattdessen suchen', text: 'Suchen Sie über die Blog-Navigation nach dem gewünschten Inhalt.' },
+        { title: 'Altes Lesezeichen', text: 'Wenn Sie ein altes Lesezeichen genutzt haben, hat sich der Aufbau der Website vielleicht geändert.' },
+        { title: 'Tipp', text: 'Lesen Sie unsere {blog} oder kehren Sie zur {home} zurück.' },
+      ],
+      tipBlog: 'neuesten Blogbeiträge', tipHome: 'Startseite',
+    },
+  };
+}
+
+/** 1496: vollständige eigene Texte mit Kennung im Wortlaut. */
+function k1496Eigene(kennung) {
+  return {
+    title: `${kennung} Titel`, description: `${kennung} Beschreibung`, heading: `${kennung} Überschrift`,
+    text: `${kennung} Text`, home: `${kennung} Start`, blog: `${kennung} Blog`, about: `${kennung} Über`,
+    why: `${kennung} Warum`,
+    reasons: [1, 2, 3, 4, 5].map((n) => ({ title: `${kennung} Grund ${n}`, text: `${kennung} Erklärung ${n}` }))
+      .concat([{ title: `${kennung} Tipp`, text: `${kennung} {blog} und {home}` }]),
+    tipBlog: `${kennung} Beiträge`, tipHome: `${kennung} Startseite`,
+  };
+}
+
+/** 1496: ruft getNotFoundTexts für jede Sprache im Kindprozess mit cwd auf. */
+function k1496Texte(sprachen, cwd) {
+  const i18n = JSON.stringify(path.resolve('src/config/i18n.ts'));
+  const liste = `[${sprachen.map((s) => (s === undefined ? 'undefined' : JSON.stringify(s))).join(', ')}]`;
+  return JSON.parse(tsAufruf(`import { getNotFoundTexts } from ${i18n};
+    const aus = [];
+    for (const s of ${liste}) {
+      try { const r = getNotFoundTexts(s); aus.push(r === null ? { null: true } : r); }
+      catch (e) { aus.push({ fehler: String(e) }); }
+    }
+    console.log(JSON.stringify(aus));`, { cwd }));
+}
+
+/** K1.1: eingebaute deutsche und englische Texte, regionale Codes. */
+async function test_1496_k1_1_eingebauteTexte() {
+  const { de, en } = k1496Eingebaut();
+  const ordner = await mitUebersetzungen(undefined);
+  try {
+    const sprachen = ['de', 'DE', 'de-AT', 'de_DE', 'en', 'en_US'];
+    const ergebnisse = k1496Texte(sprachen, ordner);
+    sprachen.forEach((sprache, i) => {
+      const erwartet = sprache.toLowerCase().startsWith('de') ? { lang: 'de', texts: de } : { lang: 'en', texts: en };
+      assert.deepEqual(ergebnisse[i], erwartet, `1496 k1.1: getNotFoundTexts(${JSON.stringify(sprache)}) liefert nicht die eingebauten Texte (${erwartet.lang})`);
+    });
+    const felder = (t) => [t.title, t.description, t.heading, t.text, t.home, t.blog, t.about, t.why, t.tipBlog, t.tipHome,
+      ...t.reasons.flatMap((r) => [r.title, r.text])];
+    const deutsch = felder(ergebnisse[0].texts);
+    const englisch = felder(ergebnisse[4].texts);
+    assert.equal(ergebnisse[0].texts.reasons.length, 6, '1496 k1.1: de hat nicht genau 6 Kästen');
+    deutsch.forEach((wert, i) => {
+      assert.ok(typeof wert === 'string' && wert.trim() !== '', `1496 k1.1: deutsches Feld ${i} ist leer`);
+      assert.notEqual(wert, englisch[i], `1496 k1.1: deutsches Feld ${i} gleicht dem englischen (${wert})`);
+      assert.doesNotMatch(wert, /\b(du|dein\w*|dir|dich)\b/i, `1496 k1.1: deutsches Feld ${i} duzt: ${wert}`);
+    });
+    assert.equal(ergebnisse[4].texts.heading, 'Page Not Found', '1496 k1.1: englischer heading weicht von Page Not Found ab');
+  } finally {
+    await rm(ordner, { recursive: true, force: true });
+  }
+}
+
+/** K1.2: Rückfall auf Englisch, nie null, wirft nicht. */
+async function test_1496_k1_2_rueckfall() {
+  const { en } = k1496Eingebaut();
+  const ordner = await mitUebersetzungen(undefined);
+  try {
+    const sprachen = ['es', 'fr', 'he', '', '   ', undefined];
+    const ergebnisse = k1496Texte(sprachen, ordner);
+    sprachen.forEach((sprache, i) => {
+      assert.deepEqual(ergebnisse[i], { lang: 'en', texts: en }, `1496 k1.2: getNotFoundTexts(${JSON.stringify(sprache) ?? 'undefined'}) ohne eigene Texte: ${JSON.stringify(ergebnisse[i]).slice(0, 120)}`);
+    });
+  } finally {
+    await rm(ordner, { recursive: true, force: true });
+  }
+}
+
+/** K1.3: eigene Texte aus translations.json nur vollständig, Suchreihenfolge. */
+async function test_1496_k1_3_ueberschreibung() {
+  const { de, en } = k1496Eingebaut();
+  const es = k1496Eigene('ES');
+  const deEigen = k1496Eigene('DE');
+  const enEigen = k1496Eigene('EN');
+  const ohne = (feld) => { const t = structuredClone(es); delete t[feld]; return t; };
+  const mit = (aendern) => { const t = structuredClone(es); aendern(t); return t; };
+  const faelle = [
+    { fall: '(a) vollständiges es', inhalt: JSON.stringify({ es: { notFound: es } }), erwartet: { es: { lang: 'es', texts: es } } },
+    { fall: '(b) vollständiges de für de-AT', inhalt: JSON.stringify({ de: { notFound: deEigen } }),
+      erwartet: { 'de-AT': { lang: 'de', texts: deEigen }, de: { lang: 'de', texts: deEigen } } },
+    { fall: '(c) de nur mit heading', inhalt: JSON.stringify({ de: { notFound: { heading: 'Hoppla' } } }),
+      erwartet: { de: { lang: 'de', texts: de }, 'de-AT': { lang: 'de', texts: de } } },
+    ...[
+      ['ohne heading', ohne('heading')], ['ohne tipHome', ohne('tipHome')], ['ohne reasons', ohne('reasons')],
+      ['leerer title', mit((t) => { t.title = '  '; })], ['Zahl statt Text', mit((t) => { t.about = 5; })],
+      ['5 Kästen', mit((t) => { t.reasons.pop(); })], ['7 Kästen', mit((t) => { t.reasons.push({ title: 'x', text: 'y' }); })],
+      ['Kasten ohne text', mit((t) => { t.reasons[2].text = ''; })], ['Kasten null', mit((t) => { t.reasons[1] = null; })],
+      ['Kasten 6 ohne {home}', mit((t) => { t.reasons[5].text = 'nur {blog}'; })],
+      ['Kasten 6 ohne {blog}', mit((t) => { t.reasons[5].text = 'nur {home}'; })],
+    ].map(([name, texte]) => ({ fall: `(d) unvollständiges es: ${name}`, inhalt: JSON.stringify({ es: { notFound: texte } }),
+      erwartet: { es: { lang: 'en', texts: en } } })),
+    { fall: '(e) vollständiges en für fr', inhalt: JSON.stringify({ en: { notFound: enEigen } }),
+      erwartet: { fr: { lang: 'en', texts: enEigen }, en: { lang: 'en', texts: enEigen }, de: { lang: 'de', texts: de } } },
+    ...[
+      ['kaputtes JSON', '{"de": {"notFound": '], ['null', 'null'], ['Array', '[]'],
+      ['notFound als Text', JSON.stringify({ de: { notFound: 'x' }, fr: { notFound: 'x' } })],
+      ['notFound als Array', JSON.stringify({ de: { notFound: [] } })], ['Sprache null', JSON.stringify({ de: null })],
+    ].map(([name, inhalt]) => ({ fall: `(f) ${name}`, inhalt,
+      erwartet: { de: { lang: 'de', texts: de }, fr: { lang: 'en', texts: en }, 'de-AT': { lang: 'de', texts: de } } })),
+  ];
+  for (const { fall, inhalt, erwartet } of faelle) {
+    const ordner = await mitUebersetzungen(inhalt);
+    try {
+      const sprachen = Object.keys(erwartet);
+      const ergebnisse = k1496Texte(sprachen, ordner);
+      sprachen.forEach((sprache, i) => {
+        assert.deepEqual(ergebnisse[i], erwartet[sprache], `1496 k1.3: ${fall}, getNotFoundTexts(${JSON.stringify(sprache)}) ergab ${JSON.stringify(ergebnisse[i]).slice(0, 160)}`);
+      });
+    } finally {
+      await rm(ordner, { recursive: true, force: true });
+    }
+  }
+}
+
+/** 1496: GET mit beliebigen Kopfzeilen; Status, Kopfzeilen und Text. */
+function k1496Abruf(SITE, pfad, kopf = {}) {
+  const { hostname, port } = new URL(SITE);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname, port, path: pfad, method: 'GET', headers: kopf }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => resolve({ status: res.statusCode, kopf: res.headers, text }));
+      res.on('error', reject);
+    });
+    req.setTimeout(30000, () => req.destroy(new Error(`${pfad}: Antwort hängt`)));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** 1496: dekodiert die Entitäten, die Astro in Texten setzt. */
+function k1496Dekodiert(text) {
+  return text.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+/**
+ * 1496: der Bereich ab dem Element mit data-not-found bis zu seinem
+ * schließenden </div> (Zählung verschachtelter div), sonst null.
+ */
+function k1496Block(html) {
+  const marke = html.search(/<div\b[^>]*\sdata-not-found\b/);
+  if (marke < 0) return null;
+  const muster = /<div\b|<\/div>/g;
+  muster.lastIndex = marke;
+  let tiefe = 0;
+  for (let treffer = muster.exec(html); treffer; treffer = muster.exec(html)) {
+    tiefe += treffer[0] === '</div>' ? -1 : 1;
+    if (tiefe === 0) return html.slice(marke, treffer.index + '</div>'.length);
+  }
+  return null;
+}
+
+/** 1496: öffnendes Tag des Elements mit data-not-found. */
+function k1496Anfang(block) {
+  return block.slice(0, block.indexOf('>') + 1);
+}
+
+/** 1496: Inhalt von <title> und meta description. */
+function k1496Kopf(html) {
+  return {
+    title: html.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? null,
+    description: html.match(/<meta name="description" content="([^"]*)"/)?.[1] ?? null,
+  };
+}
+
+/** 1496: seitenSprache(pfad, locale) aus i18n.ts im Kindprozess. */
+function k1496SeitenSprache(pfad, locale, cwd) {
+  return tsAufruf(`import { seitenSprache } from ${JSON.stringify(path.resolve('src/config/i18n.ts'))};
+    console.log(seitenSprache(${JSON.stringify(pfad)}, ${JSON.stringify(locale)}));`, { cwd });
+}
+
+/** 1496: Server aus dist/ mit cwd in einem Ordner mit eigener site-config.json. */
+async function k1496Server(PORT, locale, uebersetzungen) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  const ordner = await mitUebersetzungen(uebersetzungen);
+  await mkdir(path.join(ordner, 'public/data/settings'), { recursive: true });
+  await writeFile(path.join(ordner, 'public/data/settings/site-config.json'),
+    JSON.stringify({ title: 'Seite 1496', description: 'Test der 404-Seite', url: 'https://example.com', locale }));
+  const env = { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, ARTICLE_STORE: '' };
+  delete env.POSTS_DIR;
+  delete env.PUBLIC_GA_MEASUREMENT_ID;
+  const server = spawn(process.execPath, [path.resolve('dist/server/entry.mjs')], { cwd: ordner, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  server.stdout.on('data', (d) => { log += d; });
+  server.stderr.on('data', (d) => { log += d; });
+  const stoppen = async () => {
+    if (server.exitCode === null) {
+      const beendet = new Promise((r) => server.once('exit', r));
+      server.kill();
+      await beendet;
+    }
+    await rm(ordner, { recursive: true, force: true });
+  };
+  if (!(await warteAuf(`${SITE}/health`))) {
+    await stoppen();
+    throw new Error(`1496: Astro-Server (${locale}) ist nicht hochgekommen: ${log}`);
+  }
+  return { SITE, ordner, stoppen, log: () => log };
+}
+
+/** K2.2: locale de_DE ohne translations.json ergibt eine deutsche 404-Seite. */
+async function test_1496_k2_2_deutsch(SITE, ordner, lauf) {
+  const englisch = /Page Not Found|Go Home|Browse Blog|Why Am I Seeing|Broken Link|Pro Tip/;
+  const skripte = {};
+  for (const pfad of ['/404', '/gibt-es-nicht-1496', '/administrator-faq']) {
+    const { status, kopf, text } = await k1496Abruf(SITE, pfad);
+    const fall = `${lauf} ${pfad}`;
+    skripte[pfad] = (text.match(/<script\b/g) ?? []).length;
+    assert.equal(status, 404, `1496 k2.2: ${fall}: Status ${status} statt 404`);
+    assert.match(text, /<html lang="de"/, `1496 k2.2: ${fall}: <html lang="de"> fehlt`);
+    const { title, description } = k1496Kopf(text);
+    assert.ok(title !== null && k1496Dekodiert(title).includes('404 - Seite nicht gefunden'), `1496 k2.2: ${fall}: <title> ist ${title}`);
+    assert.equal(k1496Dekodiert(description ?? ''), 'Die gesuchte Seite gibt es nicht. Stöbern Sie stattdessen im Blog.', `1496 k2.2: ${fall}: meta description ist ${description}`);
+    assert.match(text, /<h1\b[^>]*>\s*404\s*<\/h1>/, `1496 k2.2: ${fall}: <h1> mit 404 fehlt`);
+    assert.match(text, /<h2\b[^>]*>\s*Seite nicht gefunden\s*<\/h2>/, `1496 k2.2: ${fall}: <h2> mit Seite nicht gefunden fehlt`);
+    for (const [ziel, beschriftung] of [['/', 'Zur Startseite'], ['/blog', 'Zum Blog'], ['/about', 'Über uns']]) {
+      assert.match(text, new RegExp(`<a href="${ziel}"[^>]*>\\s*${beschriftung}\\s*</a>`), `1496 k2.2: ${fall}: Link href="${ziel}" mit ${beschriftung} fehlt`);
+    }
+    assert.match(text, /<meta name="robots" content="noindex/, `1496 k2.2: ${fall}: robots ohne noindex`);
+    assert.ok(kopf['content-security-policy'], `1496 k2.2: ${fall}: CSP-Header fehlt`);
+    const block = k1496Block(text);
+    assert.ok(block, `1496 k2.2: ${fall}: kein Element mit data-not-found`);
+    for (const [teil, inhalt] of [['data-not-found', block], ['<title>', title], ['meta description', description]]) {
+      assert.doesNotMatch(k1496Dekodiert(inhalt ?? ''), englisch, `1496 k2.2: ${fall}: englischer Rest in ${teil}`);
+    }
+    const sprache = k1496SeitenSprache(pfad, 'de_DE', ordner);
+    assert.equal(sprache, 'de', `1496 k2.2: ${fall}: seitenSprache ergibt ${sprache}, <html lang> ist de`);
+  }
+  return skripte;
+}
+
+/** K2.3: eigene Texte erscheinen escaped, die Link-Ziele bleiben fest. */
+async function test_1496_k2_3_eigeneTexteEscaped(SITE, lauf, skripteKonfig1) {
+  for (const pfad of ['/404', '/gibt-es-nicht-1496']) {
+    const { status, text } = await k1496Abruf(SITE, pfad);
+    const fall = `${lauf} ${pfad}`;
+    assert.equal(status, 404, `1496 k2.3: ${fall}: Status ${status} statt 404`);
+    assert.match(text, /<html lang="de"/, `1496 k2.3: ${fall}: <html lang="de"> fehlt`);
+    assert.ok(text.includes('Hier ist nichts &lt;img'), `1496 k2.3: ${fall}: eigener heading steht nicht escaped in der Antwort`);
+    assert.ok(!text.includes('<img src=x'), `1496 k2.3: ${fall}: <img src=x steht roh im HTML`);
+    assert.ok(!text.includes('<script>alert'), `1496 k2.3: ${fall}: <script>alert steht roh im HTML`);
+    assert.doesNotMatch(text, /href="javascript:/i, `1496 k2.3: ${fall}: Link mit javascript:`);
+    for (const ziel of ['/', '/blog', '/about']) assert.ok(text.includes(`href="${ziel}"`), `1496 k2.3: ${fall}: Link href="${ziel}" fehlt`);
+    assert.match(text, /<a href="\/"[^>]*>\s*javascript:alert\(1\)\s*<\/a>/, `1496 k2.3: ${fall}: eigener home-Text steht nicht als Text im Link auf /`);
+    const anzahl = (text.match(/<script\b/g) ?? []).length;
+    assert.equal(anzahl, skripteKonfig1[pfad], `1496 k2.3: ${fall}: ${anzahl} <script-Tags statt ${skripteKonfig1[pfad]} wie in Konfiguration 1`);
+  }
+}
+
+/** K2.4: fr_FR fällt auf Englisch zurück, der Block trägt lang="en". */
+async function test_1496_k2_4_rueckfall(SITE, ordner, lauf) {
+  for (const pfad of ['/404', '/gibt-es-nicht-1496']) {
+    const { status, text } = await k1496Abruf(SITE, pfad);
+    const fall = `${lauf} ${pfad}`;
+    assert.equal(status, 404, `1496 k2.4: ${fall}: Status ${status} statt 404`);
+    assert.match(text, /<html lang="fr"/, `1496 k2.4: ${fall}: <html lang="fr"> fehlt`);
+    const sprache = k1496SeitenSprache(pfad, 'fr_FR', ordner);
+    assert.equal(sprache, 'fr', `1496 k2.4: ${fall}: seitenSprache ergibt ${sprache}, <html lang> ist fr`);
+    const block = k1496Block(text);
+    assert.ok(block, `1496 k2.4: ${fall}: kein Element mit data-not-found`);
+    assert.match(k1496Anfang(block), /\slang="en"/, `1496 k2.4: ${fall}: Element mit data-not-found ohne lang="en"`);
+    assert.ok(k1496Dekodiert(block).includes('Page Not Found'), `1496 k2.4: ${fall}: Page Not Found fehlt im Block`);
+  }
+}
+
+/** K2.4: en_US bleibt englisch wie bisher, Accept-Language ändert nichts. */
+async function test_1496_k2_4_englisch(SITE, lauf) {
+  for (const pfad of ['/404', '/administrator-faq']) {
+    const fall = `${lauf} ${pfad}`;
+    const ohne = await k1496Abruf(SITE, pfad);
+    const mitDe = await k1496Abruf(SITE, pfad, { 'Accept-Language': 'de' });
+    for (const [art, { status, kopf, text }] of [['ohne Accept-Language', ohne], ['Accept-Language: de', mitDe]]) {
+      assert.equal(status, 404, `1496 k2.4: ${fall} (${art}): Status ${status} statt 404`);
+      assert.match(text, /<html lang="en"/, `1496 k2.4: ${fall} (${art}): <html lang="en"> fehlt`);
+      const block = k1496Block(text);
+      assert.ok(block, `1496 k2.4: ${fall} (${art}): kein Element mit data-not-found`);
+      const klar = k1496Dekodiert(block);
+      for (const teil of ['Page Not Found', 'Go Home', 'Why Am I Seeing This Page?']) {
+        assert.ok(klar.includes(teil), `1496 k2.4: ${fall} (${art}): ${teil} fehlt`);
+      }
+      assert.doesNotMatch(k1496Anfang(block), /\slang=/, `1496 k2.4: ${fall} (${art}): data-not-found trägt ein lang-Attribut`);
+      assert.doesNotMatch(String(kopf.vary ?? ''), /accept-language/i, `1496 k2.4: ${fall} (${art}): Vary nennt Accept-Language`);
+    }
+    assert.equal(k1496Block(mitDe.text), k1496Block(ohne.text), `1496 k2.4: ${fall}: Accept-Language: de ändert den Inhalt`);
+  }
+}
+
+/** 1496: class-Wert eines Tags (oder null). */
+function k1496Klasse(tag) {
+  return tag.match(/\sclass="([^"]*)"/)?.[1] ?? null;
+}
+
+/** K2.5: Aufbau und Klassen gleich in jeder Sprache (Klassen wie 404.astro auf ba73513). */
+async function test_1496_k2_5_struktur(SITE, lauf) {
+  const klassen = {
+    h1: 'text-6xl font-bold mb-4',
+    h2: 'text-3xl font-semibold mb-4',
+    h3: 'text-2xl font-semibold mb-6 text-center',
+    knoepfe: 'flex flex-wrap gap-4 justify-center mb-12',
+    '/': 'px-6 py-3 bg-text text-background rounded-full font-semibold hover:bg-text/90 transition-colors',
+    '/blog': 'px-6 py-3 border-2 border-text rounded-full font-semibold hover:bg-text hover:text-background transition-colors',
+    '/about': 'px-6 py-3 border-2 border-text rounded-full font-semibold hover:bg-text hover:text-background transition-colors',
+  };
+  for (const pfad of ['/404', '/gibt-es-nicht-1496']) {
+    const fall = `${lauf} ${pfad}`;
+    const { text } = await k1496Abruf(SITE, pfad);
+    const block = k1496Block(text);
+    assert.ok(block, `1496 k2.5: ${fall}: kein Element mit data-not-found`);
+    assert.doesNotMatch(k1496Anfang(block), /\sclass=/, `1496 k2.5: ${fall}: data-not-found trägt ein class-Attribut`);
+    const ueberschriften = [...block.matchAll(/<h([1-6])\b[^>]*>/g)];
+    assert.deepEqual(ueberschriften.map((t) => t[1]), ['1', '2', '3', '4', '4', '4', '4', '4', '4'], `1496 k2.5: ${fall}: Überschriften ${ueberschriften.map((t) => `h${t[1]}`).join(',')} statt h1,h2,h3,6×h4`);
+    for (const [i, stufe] of [[0, 'h1'], [1, 'h2'], [2, 'h3']]) {
+      assert.equal(k1496Klasse(ueberschriften[i][0]), klassen[stufe], `1496 k2.5: ${fall}: class von ${stufe} geändert`);
+    }
+    const container = [...block.matchAll(/<div\b[^>]*>((?:(?!<\/?div\b)[\s\S])*)<\/div>/g)]
+      .filter((t) => k1496Klasse(t[0].slice(0, t[0].indexOf('>') + 1)) === klassen.knoepfe);
+    assert.equal(container.length, 1, `1496 k2.5: ${fall}: Knopf-Container mit "${klassen.knoepfe}" ${container.length}-mal`);
+    const knoepfe = [...container[0][1].matchAll(/<a\b[^>]*>/g)].map((t) => t[0]);
+    assert.deepEqual(knoepfe.map((t) => t.match(/href="([^"]*)"/)?.[1]), ['/', '/blog', '/about'], `1496 k2.5: ${fall}: Knöpfe sind nicht genau /, /blog, /about`);
+    for (const knopf of knoepfe) {
+      const ziel = knopf.match(/href="([^"]*)"/)[1];
+      assert.equal(k1496Klasse(knopf), klassen[ziel], `1496 k2.5: ${fall}: class des Knopfs ${ziel} geändert`);
+    }
+    const kasten6 = block.slice(ueberschriften[8].index);
+    const tippLinks = [...kasten6.matchAll(/<a\b[^>]*href="([^"]*)"/g)].map((t) => t[1]).sort();
+    assert.deepEqual(tippLinks, ['/', '/blog'], `1496 k2.5: ${fall}: Kasten 6 hat die Links ${tippLinks.join(', ')} statt / und /blog`);
+  }
+}
+
+/** K2.6: lang im Block nur beim Rückfall, dann genau einmal am Element. */
+async function test_1496_k2_6_langVerteilung(SITE, lauf, erwartet) {
+  for (const pfad of ['/404', '/gibt-es-nicht-1496']) {
+    const fall = `${lauf} ${pfad}`;
+    const { text } = await k1496Abruf(SITE, pfad);
+    const block = k1496Block(text);
+    assert.ok(block, `1496 k2.6: ${fall}: kein Element mit data-not-found`);
+    const treffer = block.match(/ lang="[^"]*"/g) ?? [];
+    if (erwartet === null) {
+      assert.equal(treffer.length, 0, `1496 k2.6: ${fall}: lang-Attribute im Block: ${treffer.join(',')}`);
+    } else {
+      assert.deepEqual(treffer, [` lang="${erwartet}"`], `1496 k2.6: ${fall}: lang-Attribute im Block: ${treffer.join(',') || 'keine'}`);
+      assert.ok(k1496Anfang(block).includes(` lang="${erwartet}"`), `1496 k2.6: ${fall}: lang="${erwartet}" nicht am Element mit data-not-found`);
+    }
+  }
+}
+
+/** K3.1: das notFound-Beispiel im README ist vollständig und wird genutzt. */
+async function test_1496_k3_1_readmeBeispiel() {
+  const readme = await readFile(path.resolve('README.md'), 'utf8');
+  const beispiel = [...readme.matchAll(/```json\n([\s\S]*?)```/g)].map((t) => t[1]).find((b) => b.includes('notFound'));
+  assert.ok(beispiel, '1496 k3.1: README ohne JSON-Block mit notFound');
+  const daten = JSON.parse(beispiel);
+  const sprache = Object.keys(daten)[0];
+  assert.ok(daten[sprache]?.notFound, `1496 k3.1: README-Beispiel ohne ${sprache}.notFound`);
+  const ordner = await mitUebersetzungen(beispiel);
+  try {
+    const [ergebnis] = k1496Texte([sprache], ordner);
+    assert.deepEqual(ergebnis, { lang: sprache.split(/[-_]/)[0].toLowerCase(), texts: daten[sprache].notFound }, `1496 k3.1: getNotFoundTexts(${sprache}) nimmt das README-Beispiel nicht an: ${JSON.stringify(ergebnis).slice(0, 160)}`);
+  } finally {
+    await rm(ordner, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Karte 1496: Unit-Tests von getNotFoundTexts, dann drei Server-Läufe auf
+ * demselben Port: de_DE ohne translations.json, de_AT mit eigenen Texten, die
+ * aus Text, Titel und Link ausbrechen wollen, fr_FR ohne translations.json
+ * (englischer Rückfall).
+ */
+async function lauf1496(PORT) {
+  await test_1496_k1_1_eingebauteTexte();
+  await test_1496_k1_2_rueckfall();
+  await test_1496_k1_3_ueberschreibung();
+  await test_1496_k3_1_readmeBeispiel();
+
+  const boese = {
+    ...k1496Eingebaut().de,
+    heading: 'Hier ist nichts <img src=x onerror=alert(1)>',
+    title: 'Weg </title><script>alert(1)</script>',
+    home: 'javascript:alert(1)',
+    description: 'Beschreibung "><script>alert(2)</script>',
+  };
+  const konfig1 = 'lauf1496 Konfiguration 1 (de_DE)';
+  const konfig2 = 'lauf1496 Konfiguration 2 (de_AT, eigene Texte)';
+  const konfig3 = 'lauf1496 Konfiguration 3 (fr_FR)';
+  let laufend = null;
+  try {
+    laufend = await k1496Server(PORT, 'de_DE');
+    const skripte = await test_1496_k2_2_deutsch(laufend.SITE, laufend.ordner, konfig1);
+    await test_1496_k2_5_struktur(laufend.SITE, konfig1);
+    await test_1496_k2_6_langVerteilung(laufend.SITE, konfig1, null);
+    await laufend.stoppen();
+    laufend = null;
+
+    laufend = await k1496Server(PORT, 'de_AT', JSON.stringify({ de: { notFound: boese } }));
+    await test_1496_k2_3_eigeneTexteEscaped(laufend.SITE, konfig2, skripte);
+    await test_1496_k2_6_langVerteilung(laufend.SITE, konfig2, null);
+    await laufend.stoppen();
+    laufend = null;
+
+    laufend = await k1496Server(PORT, 'fr_FR');
+    await test_1496_k2_4_rueckfall(laufend.SITE, laufend.ordner, konfig3);
+    await test_1496_k2_5_struktur(laufend.SITE, konfig3);
+    await test_1496_k2_6_langVerteilung(laufend.SITE, konfig3, 'en');
+    await laufend.stoppen();
+    laufend = null;
+    console.log('E2E Lauf 1496 bestanden: getNotFoundTexts (DE/EN eingebaut, Rückfall Englisch, nur vollständige eigene Texte), 404-Seite deutsch bei de_DE, eigene Texte escaped mit festen Link-Zielen, fr_FR mit lang="en" am Block, Aufbau und Klassen unverändert');
+  } catch (fehler) {
+    if (laufend) process.stderr.write(`[astro 1496] ${laufend.log()}\n`);
+    throw fehler;
+  } finally {
+    if (laufend) await laufend.stoppen();
+  }
+}
+
+
 // Ohne VISIBLY_PUBLISH_DIRECTLY: Default ist direkt veröffentlichen.
 await lauf('files', 4399);
 await lauf('github', 4397, 'true');
@@ -3870,5 +4657,6 @@ await lauf('files', 4393, 'false');
 await ohneDaten(4395);
 await urlsUndEinwilligung(4391);
 await seitenLauf1495(4387);
+await lauf1496(4385);
 await hinterProxy(4389);
 await buildWarnung();

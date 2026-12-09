@@ -257,6 +257,57 @@ Edit `public/data/i18n/translations.json` to customize UI text in all 12 support
 - CTA sections
 - Common UI text
 
+#### 404 page
+
+The public 404 page (`/404` and every unknown path) shows its texts in the page language.
+German and English are built in. The language comes from `locale` in
+`public/data/settings/site-config.json` (`de_DE` gives German), not from the visitor's
+`Accept-Language` header, so the page, its `<html lang>` and the Content Security Policy always
+agree and responses need no `Vary: Accept-Language`.
+
+For any other language, or to change the built-in wording, add a `notFound` entry under the
+language code in `public/data/i18n/translations.json`. Regional codes use the base language
+(`de_AT` uses `de`). Example for Spanish:
+
+```json
+{
+  "es": {
+    "notFound": {
+      "title": "404 - Página no encontrada",
+      "description": "La página que busca no existe. Explore el blog.",
+      "heading": "Página no encontrada",
+      "text": "Lo sentimos, la página que busca no existe o se ha movido.",
+      "home": "Ir al inicio",
+      "blog": "Ver el blog",
+      "about": "Sobre nosotros",
+      "why": "¿Por qué veo esta página?",
+      "reasons": [
+        { "title": "Enlace roto", "text": "Puede que haya hecho clic en un enlace roto o antiguo. Algunas direcciones han cambiado." },
+        { "title": "Error de escritura", "text": "Revise la dirección en la barra de su navegador por si hay errores." },
+        { "title": "Contenido movido", "text": "Puede que la página se haya movido o eliminado." },
+        { "title": "Buscar", "text": "Busque lo que necesita a través de la navegación del blog." },
+        { "title": "Marcador antiguo", "text": "Si usó un marcador antiguo, puede que la estructura del sitio haya cambiado." },
+        { "title": "Consejo", "text": "Lea nuestras {blog} o vuelva a la {home}." }
+      ],
+      "tipBlog": "últimas entradas del blog",
+      "tipHome": "página de inicio"
+    }
+  }
+}
+```
+
+- All fields are required: every text non-empty, `reasons` exactly 6 entries with `title` and
+  `text`. **An entry with a missing or empty field is ignored as a whole**; the page then shows
+  the built-in texts (German or English), so changing only `heading` has no effect.
+- The text of the sixth reason must contain the placeholders `{blog}` and `{home}`. They become
+  links to `/blog` and `/` with the labels `tipBlog` and `tipHome`. Texts are always shown as
+  plain text (no HTML); the link targets are fixed. In `title` and `description` the characters
+  `<` and `>` are removed, because these two also go into meta tags and structured data.
+- Without texts for the page language (for example `locale: "fr_FR"` and no `fr.notFound`),
+  the page falls back to English. This is intended, not an error: `<html lang>` stays `fr`, and
+  the English block carries `lang="en"` so screen readers pronounce it correctly. An `en.notFound`
+  entry replaces the English fallback.
+
 ### Astro Config
 
 Edit `astro.config.mjs` for build and deployment settings:

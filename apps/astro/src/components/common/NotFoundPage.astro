@@ -1,0 +1,96 @@
+---
+/**
+ * Card 1496: the public 404 page, shared by pages/404.astro and
+ * pages/[...slug].astro. Texts come from getNotFoundTexts in the page language
+ * (`locale`, the same expression as `pageLanguage` in BaseLayout without
+ * currentLanguage), never from Accept-Language. All texts are rendered as
+ * escaped text; the link targets are fixed here. If the texts fall back to
+ * English, the block carries lang="en".
+ */
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { SITE_CONFIG } from '../../data/site-config';
+import { getNotFoundTexts } from '../../config/i18n';
+
+const seitenSprache = SITE_CONFIG.locale.split('_')[0];
+const { lang, texts } = getNotFoundTexts(seitenSprache);
+const blockSprache = seitenSprache.trim().toLowerCase().split(/[-_]/)[0] === lang ? undefined : lang;
+
+// Title and description also end up in meta attributes and, via BaseLayout's
+// StructuredData, inside a JSON-LD script element that does not escape a
+// closing script tag.
+// Own texts from translations.json therefore lose "<" and ">" there.
+const kopfText = (wert: string) => wert.replace(/[<>]/g, '');
+
+// Box 6: "{blog}" and "{home}" become links with fixed targets.
+const tippTeile = texts.reasons[5].text.split(/(\{blog\}|\{home\})/).filter((teil) => teil !== '');
+const linkeSpalte = texts.reasons.slice(0, 3);
+const rechteSpalte = texts.reasons.slice(3, 5);
+const tipp = texts.reasons[5];
+---
+
+<BaseLayout
+  title={kopfText(texts.title)}
+  description={kopfText(texts.description)}
+  noindex={true}
+>
+  <div class="container py-12">
+    <div class="max-w-4xl mx-auto">
+      <div data-not-found lang={blockSprache}>
+        <!-- Main 404 Section -->
+        <div class="text-center mb-12">
+          <h1 class="text-6xl font-bold mb-4">404</h1>
+          <h2 class="text-3xl font-semibold mb-4">{texts.heading}</h2>
+          <p class="text-lg text-text-muted mb-8 max-w-2xl mx-auto">
+            {texts.text}
+          </p>
+
+          <!-- Navigation Options -->
+          <div class="flex flex-wrap gap-4 justify-center mb-12">
+            <a href="/" class="px-6 py-3 bg-text text-background rounded-full font-semibold hover:bg-text/90 transition-colors">
+              {texts.home}
+            </a>
+            <a href="/blog" class="px-6 py-3 border-2 border-text rounded-full font-semibold hover:bg-text hover:text-background transition-colors">
+              {texts.blog}
+            </a>
+            <a href="/about" class="px-6 py-3 border-2 border-text rounded-full font-semibold hover:bg-text hover:text-background transition-colors">
+              {texts.about}
+            </a>
+          </div>
+        </div>
+
+        <!-- FAQ Section -->
+        <div class="bg-surface rounded-lg p-8">
+          <h3 class="text-2xl font-semibold mb-6 text-center">{texts.why}</h3>
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="space-y-6">
+              {linkeSpalte.map((grund) => (
+                <div>
+                  <h4 class="font-semibold mb-2">{grund.title}</h4>
+                  <p class="text-text-muted text-sm">{grund.text}</p>
+                </div>
+              ))}
+            </div>
+            <div class="space-y-6">
+              {rechteSpalte.map((grund) => (
+                <div>
+                  <h4 class="font-semibold mb-2">{grund.title}</h4>
+                  <p class="text-text-muted text-sm">{grund.text}</p>
+                </div>
+              ))}
+              <div>
+                <h4 class="font-semibold mb-2">{tipp.title}</h4>
+                <p class="text-text-muted text-sm">
+                  {tippTeile.map((teil) =>
+                    teil === '{blog}' ? <a href="/blog" class="hover:underline">{texts.tipBlog}</a>
+                    : teil === '{home}' ? <a href="/" class="hover:underline">{texts.tipHome}</a>
+                    : teil
+                  )}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</BaseLayout>
