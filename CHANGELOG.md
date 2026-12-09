@@ -78,6 +78,39 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Astro, security fix for the admin login (2026-12-09,
+  [#27](https://github.com/AntonioBlago/anycms/pull/27)): the session check
+  compared the raw path with `/admin`, so encoded or doubled spellings such as
+  `/%61dmin/posts` or `//admin/posts` could get past the login. The check now
+  decodes and normalizes the path and treats it as admin when the raw path,
+  any decoding step or the resolved result is `/admin` or below, in any case;
+  only `/admin/login` is exempt. Public pages whose name merely starts with
+  "admin" (`/administrator-faq`) are no longer treated as admin. If you run a
+  copy of the Astro starter with the admin enabled, update `src/middleware.ts`
+  and `src/lib/csp.ts` now.
+- Astro, `/page/N` (2026-12-09,
+  [#28](https://github.com/AntonioBlago/anycms/pull/28)):
+  `src/pages/page/[page].astro` is rendered on the server instead of at build
+  time. Articles delivered by the connector arrive at runtime, so the build
+  generated no `/page/2` and the link from the blog index ended in a 404. Only
+  canonical page numbers from 2 to the last page answer `200`; `/page/0`,
+  `/page/1`, `/page/02`, `/page/2.5`, `/page/abc` and pages past the end answer
+  `404`. The page now passes through the middleware, so it carries the same
+  Content Security Policy and cache headers as the other public pages.
+- Astro, cache headers (2026-12-09): responses under `/admin` and `/api` send
+  `Cache-Control: private, no-store`, including the login page and the
+  redirect to it. `/api/search-index.json` is therefore no longer kept in the
+  browser cache for an hour; the search fetches it on every load. Public
+  pages whose HTML or policy depends on the consent cookie send `private` and
+  `Vary: Cookie`, so no shared cache serves one visitor's variant to another.
+  Every response with a Content Security Policy carries `frame-ancestors`:
+  `'self'` on public pages, `'none'` under `/admin`.
+- Astro, `script-src` (2026-12-09): after consent, `script-src` names only
+  `https://www.googletagmanager.com` for Google Analytics, as Google's CSP guide
+  lists it, instead of the wildcard `https://*.googletagmanager.com`. Measuring
+  still works, because gtag.js is loaded from that host. If your copy adds
+  further Google hosts, check them against `GOOGLE_SKRIPT_HOSTS` in
+  `src/lib/csp.ts`.
 - Astro, Content Security Policy (2026-12-08, card #1430): every HTML page
   sends a `Content-Security-Policy` header with `script-src 'self'` plus the
   hashes of the starter's own inline scripts, no `'unsafe-inline'`, no host.
