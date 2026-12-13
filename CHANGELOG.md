@@ -78,6 +78,27 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Flask, Next.js and Astro, security fix for pulled article content
+  (2026-12-13, #1645): the starters render Markdown themselves (Python-Markdown
+  with `extra`, `marked`) and printed the result unchecked, so attr_list
+  attributes, inline HTML with scripts or event handlers, and `javascript:`
+  targets (also in footnotes) reached the page. Every format (Markdown, HTML,
+  anything unknown) is now cleaned at output time, after rendering and before
+  anchors or CTA splitting, with the same allowlist Visibly uses on its push
+  path: `.github/sanitize-allowlist.json`, taken from visibly-app
+  `shared/services/html_sanitize_service.py` at commit `dbf89256d`, with a
+  byte-identical copy per app that CI compares. New dependencies: `nh3`
+  (Flask, `>=0.3.7,<0.4`) and `sanitize-html` (Next.js and Astro, `^2.18`).
+  `style` keeps only the allowed properties, never `url(` or `expression(`.
+  Existing articles are cleaned too, without a migration. Visible losses:
+  footnote markers lose their superscript and the back link (all three),
+  `class` falls away including language classes on code blocks, `align` on
+  tables in Next.js and Astro (Flask keeps `style="text-align"`), and
+  `title`, `loading`, `width` and `height` on images. Wide tables scroll
+  inside the article. If you run your own copy of a starter, follow
+  [docs/UPDATE.md](docs/UPDATE.md#card-1645-clean-pulled-content). No change
+  to the connector or the WordPress plugin; WordPress already runs both
+  formats through `wp_kses_post`.
 - Astro, security fix for the admin login (2026-12-09,
   [#27](https://github.com/AntonioBlago/anycms/pull/27)): the session check
   compared the raw path with `/admin`, so encoded or doubled spellings such as

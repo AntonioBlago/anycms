@@ -12,6 +12,8 @@
 
 import { listeArtikel, leseArtikel, type ArtikelKopf } from '@anycms/ai-automation-connector/storage';
 
+import { sanitize } from './sanitize';
+
 export interface Post extends ArtikelKopf {
   /** Minutes, rounded up. Never 0: even three words take a moment. */
   readingMinutes: number;
@@ -75,18 +77,23 @@ export async function getPost(urlPfad: string): Promise<PostDetail | null> {
 
   // Visibly sends HTML or Markdown depending on the cluster; the frontmatter
   // says which. Rendering HTML through a Markdown parser would mangle it.
-  let html =
-    kopf.format === 'markdown' ? await marked.parse(eintrag.inhalt) : eintrag.inhalt;
+  // Card 1645: render, then clean every format (no branch outputs the stored
+  // body raw), then anchor. The anchor ids come from our own code.
+  const roh =
+    kopf.format === 'markdown' ? await marked.parse(eintrag.inhalt ?? '') : (eintrag.inhalt ?? '');
+  let html = sanitize(roh);
 
   // Anchors for the table of contents, added to the rendered HTML so both
   // Markdown and HTML sources get them.
   const toc: { id: string; text: string; level: number }[] = [];
   html = html.replace(
     /<h([23])([^>]*)>([\s\S]*?)<\/h\1>/gi,
-    (_m: string, level: string, attrs: string, inner: string) => {
+    (_m: string, level: string, rohAttrs: string, inner: string) => {
       const text = textOf(inner);
       const id = headingId(text);
       if (id) toc.push({ id, text, level: Number(level) });
+      // An id from the content gives way to ours, else the heading has two.
+      const attrs = rohAttrs.replace(/\s+id="[^"]*"/gi, '');
       return `<h${level}${attrs} id="${id}">${inner}</h${level}>`;
     },
   );

@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -41,6 +41,231 @@ const ARTIKEL = {
   created_at: '2026-09-01T10:00:00Z',
   updated_at: '2026-09-10T10:00:00Z',
 };
+
+// ── Karte 1645: Angriffs-Korpus A und Verbotsliste V aus dem Vertrag ───────
+const A = {
+  A1html: '<p onclick="alert(1)">Absatz eins</p>',
+  A2html: '<p style="position:fixed;top:0;background:url(https://evil.example/x.png);color:red">Absatz zwei</p>',
+  A3: '<script>alert(1)</script>',
+  A4: '<img src=x onerror=alert(1)>',
+  A5: '<svg onload=alert(1)></svg>',
+  A6: 'Text[^1]\n\n[^1]: [klick](javascript:alert(1))',
+  A6html: '<p>Text<sup id="fnref:1"><a href="#fn:1">1</a></sup></p><ol><li id="fn:1"><a href="javascript:alert(1)">klick</a></li></ol>',
+  A7: '[x](JaVaScRiPt:alert(1)) und <a href="&#106;avascript:alert(1)">y</a>',
+  A7html: '<p><a href="JaVaScRiPt:alert(1)">x</a> und <a href="&#106;avascript:alert(1)">y</a></p>',
+  A8: '<iframe src="https://evil.example"></iframe>\n\n<form action="https://evil.example"><input name=p></form>\n\n<meta http-equiv="refresh" content="0;url=https://evil.example">',
+  // Vertrag v002: lockeres Inline-HTML (A10) und Steuerzeichen im Ziel (A12), HTML-Varianten,
+  // weil htmlparser2 (sanitize-html) anders parst als der Browser.
+  A10html: ['<p>Text <svg/onload=alert(1)> x</p>', '<p>Text <img/src=x onerror=alert(1)> Text</p>',
+    '<p><a href="https://a.example"onmouseover="alert(1)">a</a></p>', '<p>Text <img src="x" onerror="alert(1)"x> Text</p>'].join('\n'),
+  A12html: '<p><a href="java&#10;script:alert(1)">y</a></p>',
+};
+const V = ['<script', 'onclick', 'onerror', 'onload', 'javascript:', '<svg', '<iframe',
+  '<form', '<input', '<meta http-equiv', 'position', 'url(', 'alert(1)', 'onmouseover'];
+
+// ── Vertrag v002: V als Strukturpruefung, nur echte Tags, kein maskierter Text ──
+const FREMDE_TAGS = new Set(['script', 'svg', 'iframe', 'form', 'input', 'meta']);
+const ENTITAET = { tab: '\t', newline: '\n', colon: ':', quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' };
+const entitaeten = (s) => s
+  .replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d)))
+  .replace(/&(tab|newline|colon|quot|apos|lt|gt|amp);/gi, (_, n) => ENTITAET[n.toLowerCase()]);
+function strukturVerstoesse(html) {
+  const treffer = [];
+  for (const [, tag, attrs] of (html ?? '').matchAll(/<([a-z][a-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    if (FREMDE_TAGS.has(tag.toLowerCase())) treffer.push(`<${tag.toLowerCase()}`);
+    for (const [, n, a, b, c] of attrs.matchAll(/([^\s"'/=>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+      const name = n.toLowerCase();
+      const wert = entitaeten(a ?? b ?? c ?? '');
+      if (name.startsWith('on')) treffer.push(name);
+      if (['href', 'src', 'action'].includes(name)) {
+        // Der Browser entfernt Tab, LF und CR im Ziel, dann fuehrende Steuerzeichen.
+        const ziel = wert.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+/, '').toLowerCase();
+        const schema = /^([a-z][a-z0-9+.-]*):/.exec(ziel);
+        if (schema && !['http', 'https', 'mailto'].includes(schema[1])) treffer.push(`${name}=${schema[1]}:`);
+      }
+      if (name === 'style' && /position|url\(/i.test(wert)) treffer.push('style');
+    }
+  }
+  return treffer;
+}
+
+const HARMLOS = [
+  '## Erster Abschnitt', 'Ein Absatz mit **fett**, *kursiv* und [Link](https://example.com/).',
+  '### Unterpunkt', '- eins\n- zwei', '1. erstens\n2. zweitens',
+  '| Spalte A | Spalte B |\n|---|---|\n| a1 | b1 |\n| a2 | b2 |',
+  '![Alt](https://example.com/a.png)',
+  '[intern](/pfad) und [Anker](#abschnitt) und [Mail](mailto:info@example.com)',
+  '> Ein Zitat.', '```\ncode = 1\n```',
+  '## Schluss', 'Text[^1]', '[^1]: [Quelle](https://example.com/)',
+].join('\n\n');
+
+function artikel1645(id, slug, format, inhalt) {
+  return {
+    id, title: `Sicherheit ${id}`, slug, status: 'approved',
+    content_html: format === 'html' ? inhalt : '<p>Fallback.</p>',
+    content_markdown: format === 'markdown' ? inhalt : '',
+    meta_description: 'Karte 1645', keywords: ['sicherheit'], project_id: 1,
+    url_prefix: '/sicherheit/', content_language: 'de', content_format: format,
+    revision: 1, created_at: '2020-01-01T00:00:00Z', updated_at: '2020-01-01T00:00:00Z',
+  };
+}
+
+const ARTIKEL_1645 = {
+  1645: artikel1645(1645, 'angriffe-markdown', 'markdown',
+    [A.A3, A.A4, A.A5, A.A6, A.A7, A.A8].join('\n\n')),
+  1646: artikel1645(1646, 'angriffe-html', 'html',
+    [A.A1html, A.A3, A.A4, A.A5, A.A6html, A.A7html, A.A8, A.A10html, A.A12html].join('\n')),
+  1647: artikel1645(1647, 'stil-und-allowlist', 'html', [
+    A.A2html,
+    '<p class="x" onclick="alert(1)" data-x="1" id="behalten">Attribute</p>',
+    '<p style="width:50%;background-color:url(https://evil.example/y.png);color:expression(alert(2))">Breite</p>',
+    A.A3,
+  ].join('\n')),
+  1648: artikel1645(1648, 'harmlos', 'markdown', HARMLOS),
+};
+const bestaetigt1645 = new Set();
+
+/** Den Bereich <div class="prose">…</div> samt verschachtelter divs. */
+function proseBereich(seite) {
+  const start = seite.indexOf('<div class="prose">');
+  if (start < 0) return null;
+  let tiefe = 0;
+  const re = /<div\b|<\/div\s*>/gi;
+  re.lastIndex = start;
+  for (let m = re.exec(seite); m; m = re.exec(seite)) {
+    tiefe += m[0].startsWith('</') ? -1 : 1;
+    if (tiefe === 0) return seite.slice(start, m.index + m[0].length);
+  }
+  return seite.slice(start);
+}
+
+const verbotenIn = (html) => V.filter((v) => (html ?? '').toLowerCase().includes(v));
+
+/** Einen Artikel ueber den signierten Webhook liefern und auf die Seite warten. */
+async function liefere1645(id) {
+  const k = JSON.stringify({ event: 'article.approved', article_id: id });
+  const s = `sha256=${createHmac('sha256', SECRET).update(k).digest('hex')}`;
+  await fetch(`${SITE}/api/visibly/webhook`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Webhook-Signature': s }, body: k,
+  });
+  const pfad = `/sicherheit/${ARTIKEL_1645[id].slug}`;
+  for (let i = 0; i < 40; i++) {
+    if (bestaetigt1645.has(id)) {
+      const r = await fetch(`${SITE}${pfad}`);
+      if (r.status === 200) return { status: 200, seite: await r.text() };
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const r = await fetch(`${SITE}${pfad}`);
+  return { status: r.status, seite: await r.text() };
+}
+
+/** Eine Datei so ablegen, wie der Store sie vor dem Fix geschrieben hat. */
+async function bestandAblegen(slug, format, inhalt) {
+  const ordner = path.join(contentDir, 'sicherheit');
+  await mkdir(ordner, { recursive: true });
+  await writeFile(path.join(ordner, `${slug}.md`), [
+    '---', `title: "Bestand ${slug}"`, 'description: "Karte 1645"', `slug: "${slug}"`,
+    'category: "sicherheit"', 'pubDate: "2020-01-01T00:00:00Z"', 'lang: "de"',
+    `format: "${format}"`, 'tags: []', '---', inhalt, '',
+  ].join('\n'), 'utf8');
+  const r = await fetch(`${SITE}/sicherheit/${slug}`);
+  return { status: r.status, seite: await r.text() };
+}
+
+async function test_1645_k2_1_markdownAngriffe() {
+  const { status, seite } = await liefere1645(1645);
+  const prose = proseBereich(seite);
+  pruefe('K2.1 Markdown mit A3 bis A8 per Webhook ergibt die Seite', status === 200 && prose !== null, `HTTP ${status}`);
+  const t = verbotenIn(prose);
+  pruefe('K2.1 prose ohne Eintrag aus V (Markdown)', prose !== null && t.length === 0, JSON.stringify(t));
+  const st = strukturVerstoesse(prose);
+  pruefe('K2.1 prose ohne Strukturverstoss (Markdown)', prose !== null && st.length === 0, JSON.stringify(st));
+}
+
+async function test_1645_k2_2_htmlAngriffe() {
+  const { status, seite } = await liefere1645(1646);
+  const prose = proseBereich(seite);
+  pruefe('K2.2 HTML mit A1, A3 bis A8, A10 und A12 ergibt die Seite', status === 200 && prose !== null, `HTTP ${status}`);
+  const t = verbotenIn(prose);
+  pruefe('K2.2 prose ohne Eintrag aus V (HTML)', prose !== null && t.length === 0, JSON.stringify(t));
+  const st = strukturVerstoesse(prose);
+  pruefe('K2.2 prose mit A10 und A12 ohne Strukturverstoss (HTML)', prose !== null && st.length === 0, JSON.stringify(st));
+  pruefe('K2.2 Text der Angriffe bleibt', (prose ?? '').includes('Absatz eins') && (prose ?? '').includes('klick'));
+}
+
+async function test_1645_k2_3_styleUndAllowlist() {
+  const { seite } = await liefere1645(1647);
+  const prose = (proseBereich(seite) ?? '').toLowerCase();
+  const kompakt = prose.replace(/\s+/g, '');
+  pruefe('K2.3 A2 behaelt color:red', kompakt.includes('color:red'), prose.slice(0, 300));
+  pruefe('K2.3 A2 verliert position und url(', !prose.includes('position') && !prose.includes('url('), prose.slice(0, 300));
+  pruefe('K2.3 Kein expression( im style', !prose.includes('expression('), prose.slice(0, 300));
+  pruefe('K2.3 Erlaubte Eigenschaft width bleibt', kompakt.includes('width:50%'), prose.slice(0, 300));
+  pruefe('K2.3 class, onclick und data-* ueberleben nicht',
+    !/\sclass=/.test(prose.replace('<div class="prose">', '')) && !prose.includes('onclick') && !prose.includes('data-x'),
+    prose.slice(0, 300));
+  pruefe('K2.3 id aus der Allowlist bleibt', prose.includes('id="behalten"'));
+  pruefe('K2.3 Inhalt von script faellt ganz weg', !prose.includes('alert(1)'));
+}
+
+async function test_1645_k2_4_harmlosUnveraendert() {
+  const { status, seite } = await liefere1645(1648);
+  const prose = proseBereich(seite) ?? '';
+  pruefe('K2.4 Harmloser Artikel antwortet 200', status === 200, `HTTP ${status}`);
+  for (const stueck of ['<h2 id="erster-abschnitt">', '<h3 id="unterpunkt">', '<table>', '<td>b2</td>',
+    '<img src="https://example.com/a.png" alt="Alt"', 'href="https://example.com/"', 'href="/pfad"',
+    'href="#abschnitt"', 'href="mailto:info@example.com"', '<ul>', '<ol>', '<pre><code>',
+    '<blockquote>', '<strong>fett</strong>', '<em>kursiv</em>']) {
+    pruefe(`K2.4 prose enthaelt ${stueck}`, prose.includes(stueck));
+  }
+  const tocZiele = [...seite.matchAll(/<details class="toc"[\s\S]*?<\/details>/g)]
+    .flatMap((m) => [...m[0].matchAll(/href="#([^"]+)"/g)].map((x) => x[1]));
+  pruefe('K2.4 TOC-Links zeigen auf ids der Ueberschriften',
+    tocZiele.length >= 2 && tocZiele.every((z) => new RegExp(`<h[23] id="${z}"`).test(prose)), JSON.stringify(tocZiele));
+}
+
+async function test_1645_k2_6_leererInhalt() {
+  const { status, seite } = await bestandAblegen('leer', 'markdown', '');
+  pruefe('K2.6 Leerer Inhalt antwortet 200', status === 200, `HTTP ${status}`);
+  pruefe('K2.6 prose-Bereich ist leer', proseBereich(seite) === '<div class="prose"></div>', String(proseBereich(seite)));
+}
+
+async function test_1645_k2_7_bestand() {
+  for (const format of ['markdown', 'html']) {
+    const { status, seite } = await bestandAblegen(`bestand-${format}`, format, A.A4);
+    const prose = proseBereich(seite);
+    pruefe(`K2.7 Bestand (${format}, A4) antwortet 200`, status === 200, `HTTP ${status}`);
+    pruefe(`K2.7 Bestand (${format}, A4) wird bereinigt`, prose !== null && verbotenIn(prose).length === 0,
+      JSON.stringify(verbotenIn(prose)));
+  }
+}
+
+async function test_1645_k2_8_sprungziele() {
+  const seite = await hole('/sicherheit/harmlos');
+  const prose = proseBereich(seite) ?? '';
+  const ids = new Set([...prose.matchAll(/\sid="([^"]*)"/g)].map((m) => m[1]));
+  const toc = [...seite.matchAll(/<details class="toc"[\s\S]*?<\/details>/g)].map((m) => m[0]).join('');
+  // #abschnitt ist ein bewusst harmloser Fremdanker aus K2.4, kein Sprungziel des Artikels.
+  const ziele = [...(prose + toc).matchAll(/href="#([^"]*)"/g)].map((m) => m[1]).filter((z) => z !== 'abschnitt');
+  const leer = ziele.filter((z) => !ids.has(z));
+  pruefe('K2.8 Jedes #-Ziel aus TOC und Fussnote hat eine id', ziele.length > 0 && leer.length === 0,
+    `ohne Ziel: ${JSON.stringify(leer)}`);
+}
+
+async function test_1645_k2_9_mobilOhneUeberlauf(startseite) {
+  const pfade = [...startseite.matchAll(/href="(\/_next\/static\/[^"]+\.css)"/g)].map((m) => m[1]);
+  let css = '';
+  for (const p of pfade) css += await (await fetch(`${SITE}${p}`)).text();
+  const regeln = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .map((m) => [m[1].trim(), m[2].replace(/\s+/g, '')]);
+  const hat = (sel, ...dekl) => regeln.some(([s, k]) => s.split(',').map((x) => x.trim()).includes(sel)
+    && dekl.every((d) => k.includes(d.replace(/\s+/g, ''))));
+  pruefe('K2.9 .prose img ist auf max-width 100% begrenzt', hat('.prose img', 'max-width: 100%'));
+  pruefe('K2.9 .prose table scrollt in sich',
+    hat('.prose table', 'display: block', 'overflow-x: auto', 'max-width: 100%'));
+}
 
 const bestaetigt = [];
 const befunde = [];
@@ -81,6 +306,19 @@ try {
     if (req.url?.startsWith('/api/v1/articles/99')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ article: ARTIKEL }));
+      return;
+    }
+    // Karte 1645: weitere Artikel, getrennt gezaehlt, damit die Zaehlung oben bleibt.
+    const weitere = /^\/api\/v1\/articles\/(\d+)(\/confirm)?/.exec(req.url ?? '');
+    if (weitere && ARTIKEL_1645[weitere[1]]) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (weitere[2]) {
+        req.resume();
+        bestaetigt1645.add(Number(weitere[1]));
+        res.end(JSON.stringify({ success: true, article_id: Number(weitere[1]) }));
+      } else {
+        res.end(JSON.stringify({ article: ARTIKEL_1645[weitere[1]] }));
+      }
       return;
     }
     res.writeHead(404).end('{}');
@@ -207,6 +445,16 @@ try {
   pruefe('Seite jenseits des Bestands ergibt 404',
     (await fetch(`${SITE}/page/99`)).status === 404);
   pruefe('Suchseite laedt', (await fetch(`${SITE}/search`)).status === 200);
+
+  // ── Karte 1645: Pull-Inhalte werden vor der Ausgabe bereinigt ──────────
+  await test_1645_k2_1_markdownAngriffe();
+  await test_1645_k2_2_htmlAngriffe();
+  await test_1645_k2_3_styleUndAllowlist();
+  await test_1645_k2_4_harmlosUnveraendert();
+  await test_1645_k2_6_leererInhalt();
+  await test_1645_k2_7_bestand();
+  await test_1645_k2_8_sprungziele();
+  await test_1645_k2_9_mobilOhneUeberlauf(start);
 
   console.log(befunde.join('\n'));
   const fehler = befunde.filter((b) => b.startsWith('FEHL'));

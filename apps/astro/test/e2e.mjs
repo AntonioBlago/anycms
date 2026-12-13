@@ -4649,6 +4649,248 @@ async function lauf1496(PORT) {
 }
 
 
+// ── Karte 1645: gepullte Inhalte werden vor der Ausgabe bereinigt ──────────
+// Angriffs-Korpus A und Verbotsliste V aus dem Vertrag karte-1645.
+const A1645 = {
+  A1html: '<p onclick="alert(1)">Absatz eins</p>',
+  A2html: '<p style="position:fixed;top:0;background:url(https://evil.example/x.png);color:red">Absatz zwei</p>',
+  A3: '<script>alert(1)</script>',
+  A4: '<img src=x onerror=alert(1)>',
+  A5: '<svg onload=alert(1)></svg>',
+  A6: 'Text[^1]\n\n[^1]: [klick](javascript:alert(1))',
+  A6html: '<p>Text<sup id="fnref:1"><a href="#fn:1">1</a></sup></p><ol><li id="fn:1"><a href="javascript:alert(1)">klick</a></li></ol>',
+  A7: '[x](JaVaScRiPt:alert(1)) und <a href="&#106;avascript:alert(1)">y</a>',
+  A7html: '<p><a href="JaVaScRiPt:alert(1)">x</a> und <a href="&#106;avascript:alert(1)">y</a></p>',
+  A8: '<iframe src="https://evil.example"></iframe>\n\n<form action="https://evil.example"><input name=p></form>\n\n<meta http-equiv="refresh" content="0;url=https://evil.example">',
+  // Die Aufteilung am </p> darf aus bereinigten Teilen kein Tag mit Handler machen.
+  Aufteilung: '<p><a href="https://example.com/" title="</p><img src=x onerror=alert(1)>">t</a></p>',
+  // Vertrag v002: lockeres Inline-HTML (A10) und Steuerzeichen im Ziel (A12), HTML-Varianten,
+  // weil htmlparser2 (sanitize-html) anders parst als der Browser.
+  A10html: ['<p>Text <svg/onload=alert(1)> x</p>', '<p>Text <img/src=x onerror=alert(1)> Text</p>',
+    '<p><a href="https://a.example"onmouseover="alert(1)">a</a></p>', '<p>Text <img src="x" onerror="alert(1)"x> Text</p>'].join('\n'),
+  A12html: '<p><a href="java&#10;script:alert(1)">y</a></p>',
+};
+const V1645 = ['<script', 'onclick', 'onerror', 'onload', 'javascript:', '<svg', '<iframe',
+  '<form', '<input', '<meta http-equiv', 'position', 'url(', 'alert(1)', 'onmouseover'];
+
+// ── Vertrag v002: V als Strukturpruefung, nur echte Tags, kein maskierter Text ──
+const FREMDE_TAGS = new Set(['script', 'svg', 'iframe', 'form', 'input', 'meta']);
+const ENTITAET = { tab: '\t', newline: '\n', colon: ':', quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' };
+const entitaeten = (s) => s
+  .replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d)))
+  .replace(/&(tab|newline|colon|quot|apos|lt|gt|amp);/gi, (_, n) => ENTITAET[n.toLowerCase()]);
+function strukturVerstoesse(html) {
+  const treffer = [];
+  for (const [, tag, attrs] of (html ?? '').matchAll(/<([a-z][a-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    if (FREMDE_TAGS.has(tag.toLowerCase())) treffer.push(`<${tag.toLowerCase()}`);
+    for (const [, n, a, b, c] of attrs.matchAll(/([^\s"'/=>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+      const name = n.toLowerCase();
+      const wert = entitaeten(a ?? b ?? c ?? '');
+      if (name.startsWith('on')) treffer.push(name);
+      if (['href', 'src', 'action'].includes(name)) {
+        // Der Browser entfernt Tab, LF und CR im Ziel, dann fuehrende Steuerzeichen.
+        const ziel = wert.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+/, '').toLowerCase();
+        const schema = /^([a-z][a-z0-9+.-]*):/.exec(ziel);
+        if (schema && !['http', 'https', 'mailto'].includes(schema[1])) treffer.push(`${name}=${schema[1]}:`);
+      }
+      if (name === 'style' && /position|url\(/i.test(wert)) treffer.push('style');
+    }
+  }
+  return treffer;
+}
+const HARMLOS1645 = [
+  '## Erster Abschnitt', 'Ein Absatz mit **fett**, *kursiv* und [Link](https://example.com/).',
+  '### Unterpunkt', '- eins\n- zwei', '1. erstens\n2. zweitens',
+  '| Spalte A | Spalte B |\n|---|---|\n| a1 | b1 |\n| a2 | b2 |',
+  '![Alt](https://example.com/a.png)',
+  '[intern](/pfad) und [Anker](#abschnitt) und [Mail](mailto:info@example.com)',
+  '> Ein Zitat.', '```\ncode = 1\n```',
+  '## Schluss', 'Text[^1]', '[^1]: [Quelle](https://example.com/)',
+  // Genug Absaetze, damit splitContentForCTAs wirklich in mehrere Teile schneidet.
+  ...Array.from({ length: 12 }, (_, i) => `Absatz ${i + 1}.`),
+].join('\n\n');
+
+/** Alle prose-custom-Bereiche einer Seite, je samt verschachtelter divs. */
+function proseBereiche1645(seite) {
+  const bereiche = [];
+  const start = /<div class="prose-custom"[^>]*>/g;
+  for (let m = start.exec(seite); m; m = start.exec(seite)) {
+    let tiefe = 0;
+    const re = /<div\b|<\/div\s*>/gi;
+    re.lastIndex = m.index;
+    for (let t = re.exec(seite); t; t = re.exec(seite)) {
+      tiefe += t[0].startsWith('</') ? -1 : 1;
+      if (tiefe === 0) { bereiche.push(seite.slice(m.index, t.index + t[0].length)); break; }
+    }
+  }
+  return bereiche;
+}
+
+const verboten1645 = (html) => V1645.filter((v) => html.toLowerCase().includes(v));
+
+/** Eine .mdx unter POSTS_DIR (Englisch) und POSTS_DIR/de, wie sie Webhook oder Admin schreiben. */
+async function mdx1645(postsDir, slug, body) {
+  const datei = ['---', `title: "Sicherheit ${slug}"`, 'description: "Karte 1645"',
+    'publishDate: 2020-01-01T00:00:00.000Z', 'author: "admin"', 'category: "Sicherheit"', 'tags: []',
+    'draft: false', '---', '', body, ''].join('\n');
+  await writeFile(path.join(postsDir, `${slug}.mdx`), datei);
+  await writeFile(path.join(postsDir, 'de', `${slug}.mdx`), datei);
+}
+
+async function beidePfade1645(SITE, slug) {
+  const out = [];
+  for (const pfad of [`/blog/${slug}`, `/de/blog/${slug}`]) {
+    const r = await fetch(`${SITE}${pfad}`);
+    out.push({ pfad, status: r.status, seite: await r.text() });
+  }
+  return out;
+}
+
+async function pruefeOhneV1645(SITE, slug, kriterium) {
+  for (const { pfad, status, seite } of await beidePfade1645(SITE, slug)) {
+    assert.equal(status, 200, `${kriterium}: ${pfad} ergab ${status}`);
+    const bereiche = proseBereiche1645(seite);
+    assert.ok(bereiche.length > 0, `${kriterium}: ${pfad} ohne prose-custom`);
+    const treffer = verboten1645(bereiche.join('\n'));
+    assert.deepEqual(treffer, [], `${kriterium}: ${pfad} enthält ${JSON.stringify(treffer)}`);
+    const struktur = strukturVerstoesse(bereiche.join('\n'));
+    assert.deepEqual(struktur, [], `${kriterium}: ${pfad} mit Strukturverstoss ${JSON.stringify(struktur)}`);
+  }
+}
+
+async function test_1645_k3_1_markdownAngriffe(SITE) {
+  await pruefeOhneV1645(SITE, 'angriffe-markdown', 'k3.1');
+  // Die Aufteilung am </p> macht aus einem maskierten Attributwert kein Tag.
+  for (const { pfad, seite } of await beidePfade1645(SITE, 'aufteilung')) {
+    const bereiche = proseBereiche1645(seite);
+    assert.ok(bereiche.length > 1, `k3.1: ${pfad} wurde nicht aufgeteilt`);
+    const prose = bereiche.join('\n');
+    // Attributwerte leeren: ein maskierter Wert wie title="&lt;img onerror…" ist Text, kein Handler.
+    const nurTags = prose.replace(/"[^"]*"/g, '""');
+    assert.doesNotMatch(nurTags, /<[a-z][^>]*\son[a-z]+\s*=/i, `k3.1: ${pfad} enthält nach der Aufteilung ein Tag mit Handler`);
+    assert.doesNotMatch(prose, /<img\b[^>]*src="?x/i, `k3.1: ${pfad} enthält das Bild aus dem Attributwert als Tag`);
+  }
+}
+
+async function test_1645_k3_2_htmlAngriffe(SITE) {
+  await pruefeOhneV1645(SITE, 'angriffe-html', 'k3.2');
+  for (const { pfad, seite } of await beidePfade1645(SITE, 'angriffe-html')) {
+    const text = proseBereiche1645(seite).join('');
+    assert.ok(text.includes('Absatz eins') && text.includes('klick'), `k3.2: ${pfad} verliert den Text der Angriffe`);
+  }
+}
+
+async function test_1645_k3_3_styleUndAllowlist(SITE) {
+  for (const { pfad, seite } of await beidePfade1645(SITE, 'stil-und-allowlist')) {
+    const prose = proseBereiche1645(seite).join('\n').toLowerCase();
+    const ohneHuelle = prose.replace(/<div class="prose-custom"[^>]*>/g, '');
+    const kompakt = prose.replace(/\s+/g, '');
+    assert.ok(kompakt.includes('color:red'), `k3.3: ${pfad} verliert color:red`);
+    assert.ok(kompakt.includes('width:50%'), `k3.3: ${pfad} verliert die erlaubte Eigenschaft width`);
+    for (const weg of ['position', 'url(', 'expression(', 'onclick', 'data-x', 'alert(1)']) {
+      assert.ok(!prose.includes(weg), `k3.3: ${pfad} enthält ${weg}`);
+    }
+    assert.ok(!/\sclass=/.test(ohneHuelle), `k3.3: ${pfad} behält ein class-Attribut aus dem Inhalt`);
+    assert.ok(prose.includes('id="behalten"'), `k3.3: ${pfad} verliert die erlaubte id`);
+  }
+}
+
+async function test_1645_k3_4_harmlosUnveraendert(SITE) {
+  for (const { pfad, status, seite } of await beidePfade1645(SITE, 'harmlos')) {
+    assert.equal(status, 200, `k3.4: ${pfad} ergab ${status}`);
+    const prose = proseBereiche1645(seite).join('\n');
+    for (const stueck of ['<h2 id="erster-abschnitt">', '<h3 id="unterpunkt">', '<table>', '<td>b2</td>',
+      '<img src="https://example.com/a.png" alt="Alt"', 'href="https://example.com/"', 'href="/pfad"',
+      'href="#abschnitt"', 'href="mailto:info@example.com"', '<ul>', '<ol>', '<pre><code>',
+      '<blockquote>', '<strong>fett</strong>', '<em>kursiv</em>']) {
+      assert.ok(prose.includes(stueck), `k3.4: ${pfad} ohne ${stueck}`);
+    }
+  }
+}
+
+async function test_1645_k3_7_bestand(SITE) {
+  await pruefeOhneV1645(SITE, 'bestand-a4', 'k3.7');
+}
+
+/** Sprungziele: TOC-Links und #-Links im Inhalt zeigen auf vorhandene ids, über alle Teile. */
+async function test_1645_k3_8_sprungziele(SITE) {
+  for (const { pfad, seite } of await beidePfade1645(SITE, 'harmlos')) {
+    const bereiche = proseBereiche1645(seite);
+    assert.ok(bereiche.length > 1, `k3.8: ${pfad} wurde nicht aufgeteilt (${bereiche.length} Teil)`);
+    const prose = bereiche.join('\n');
+    const ids = new Set([...prose.matchAll(/\sid="([^"]*)"/g)].map((m) => m[1]));
+    const tocLinks = [...seite.matchAll(/href="#([^"]+)"/g)].map((m) => m[1]);
+    // #abschnitt ist der bewusst fremde Anker aus K3.4, kein Ziel dieses Artikels.
+    const ziele = tocLinks.filter((z) => z !== 'abschnitt' && z !== 'main-content' && z !== 'top');
+    assert.ok(ziele.includes('erster-abschnitt') && ziele.includes('schluss'), `k3.8: ${pfad} ohne TOC-Links ${JSON.stringify(ziele)}`);
+    const leer = ziele.filter((z) => !ids.has(z) && !seite.includes(`id="${z}"`));
+    assert.deepEqual(leer, [], `k3.8: ${pfad} Sprungziele ohne id`);
+  }
+}
+
+async function test_1645_k3_9_mobilOhneUeberlauf(SITE) {
+  const seite = await (await fetch(`${SITE}/blog/harmlos`)).text();
+  let css = cssTeile(seite).join('\n');
+  for (const m of seite.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi)) {
+    const href = m[0].match(/\shref=["']([^"']+)["']/i)?.[1];
+    if (href && new URL(href, SITE).origin === new URL(SITE).origin) css += await (await fetch(new URL(href, SITE))).text();
+  }
+  const regeln = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map((m) => [m[1].trim(), m[2].replace(/\s+/g, '')]);
+  const hat = (sel, ...dekl) => regeln.some(([s, k]) => s.split(',').map((x) => x.trim()).includes(sel)
+    && dekl.every((d) => k.includes(d.replace(/\s+/g, ''))));
+  assert.ok(hat('.prose-custom img', 'max-width: 100%'), 'k3.9: .prose-custom img ohne max-width: 100%');
+  assert.ok(hat('.prose-custom table', 'display: block', 'overflow-x: auto', 'max-width: 100%'),
+    'k3.9: .prose-custom table scrollt nicht in sich');
+}
+
+/** Karte 1645: eigener Lauf mit den Angriffen unter POSTS_DIR, Englisch und /de. */
+async function lauf1645(PORT) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  let postsDir;
+  let server;
+  try {
+    postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-1645-'));
+    await mkdir(path.join(postsDir, 'de'));
+    await mdx1645(postsDir, 'angriffe-markdown',
+      [A1645.A3, A1645.A4, A1645.A5, A1645.A6, A1645.A7, A1645.A8].join('\n\n'));
+    // Kein Teil von A: eigener Artikel, damit V nur den Korpus misst.
+    await mdx1645(postsDir, 'aufteilung', [A1645.Aufteilung, ...Array.from({ length: 12 }, (_, i) => `Absatz ${i + 1}.`)].join('\n\n'));
+    // content_format html: visibly-storage schreibt content_html als Body.
+    await mdx1645(postsDir, 'angriffe-html',
+      [A1645.A1html, A1645.A3, A1645.A4, A1645.A5, A1645.A6html, A1645.A7html, A1645.A8, A1645.A10html, A1645.A12html].join('\n'));
+    await mdx1645(postsDir, 'stil-und-allowlist', [
+      A1645.A2html,
+      '<p class="x" onclick="alert(1)" data-x="1" id="behalten">Attribute</p>',
+      '<p style="width:50%;background-color:url(https://evil.example/y.png);color:expression(alert(2))">Breite</p>',
+      A1645.A3,
+    ].join('\n'));
+    await mdx1645(postsDir, 'harmlos', HARMLOS1645);
+    await mdx1645(postsDir, 'bestand-a4', A1645.A4);
+
+    server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir, ARTICLE_STORE: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stderr.on('data', (d) => process.stderr.write(`[astro 1645] ${d}`));
+    assert.ok(await warteAuf(`${SITE}/health`), 'Astro-Server (lauf1645) ist nicht hochgekommen');
+
+    await test_1645_k3_1_markdownAngriffe(SITE);
+    await test_1645_k3_2_htmlAngriffe(SITE);
+    await test_1645_k3_3_styleUndAllowlist(SITE);
+    await test_1645_k3_4_harmlosUnveraendert(SITE);
+    await test_1645_k3_7_bestand(SITE);
+    await test_1645_k3_8_sprungziele(SITE);
+    await test_1645_k3_9_mobilOhneUeberlauf(SITE);
+    console.log('E2E Lauf 1645 bestanden: Angriffe A1 bis A8 als Markdown und HTML (dazu A10 und A12 als HTML, V auch als Strukturprüfung) auf /blog und /de/blog ohne Eintrag aus V, Stil nur aus der Allowlist, harmloses Markdown erhalten, Bestand bereinigt, Sprungziele vorhanden, CSS gegen Überlauf');
+  } finally {
+    server?.kill();
+    if (postsDir) await rm(postsDir, { recursive: true, force: true });
+  }
+}
+
+
 // Ohne VISIBLY_PUBLISH_DIRECTLY: Default ist direkt veröffentlichen.
 await lauf('files', 4399);
 await lauf('github', 4397, 'true');
@@ -4659,4 +4901,5 @@ await urlsUndEinwilligung(4391);
 await seitenLauf1495(4387);
 await lauf1496(4385);
 await hinterProxy(4389);
+await lauf1645(4383);
 await buildWarnung();

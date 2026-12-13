@@ -1,0 +1,71 @@
+# Karte 1645 K3.1, lokale Rotprobe Astro (boss-Entscheid A1)
+Datum: 2026-12-13T16:02:01+01:00
+Commit: db857ed (test(astro): Karte 1645 K3.1-K3.4, K3.7-K3.9 rot vor dem Fix), Detached-Worktree /home/dev/wt/_rot-1645-astro
+Befehl: cd apps/astro && npm ci --no-audit --no-fund && npm run build && node test/e2e.mjs
+Build-Exit: 0
+Exit-Code node test/e2e.mjs: 1
+Node: v24.23.0
+
+## Ausgabe node test/e2e.mjs
+[astro] [anycms] SITE_URL (http://127.0.0.1:4399) war beim Build nicht gesetzt. Astro liest security.allowedDomains nur beim Build: hinter einem Proxy ergeben Formular-POSTs (Admin-Login) 403. SITE_URL beim Build setzen (Docker: ARG SITE_URL) und neu bauen.
+E2E files (VISIBLY_PUBLISH_DIRECTLY=nicht gesetzt) bestanden: 202 nach 19ms, MDX im Vorlagen-Format, Beitrag in Seite, RSS, Sitemap und Suche, URL zurueckgemeldet, /data/... 404, robots.txt mit eigener Sitemap, Startseite = Blog-Übersicht mit SITE_NAME, keine Upstream-Marke
+[astro] [anycms] SITE_URL (http://127.0.0.1:4397) war beim Build nicht gesetzt. Astro liest security.allowedDomains nur beim Build: hinter einem Proxy ergeben Formular-POSTs (Admin-Login) 403. SITE_URL beim Build setzen (Docker: ARG SITE_URL) und neu bauen.
+E2E github (VISIBLY_PUBLISH_DIRECTLY=true) bestanden: 202 nach 11ms, MDX im Vorlagen-Format, Beitrag in Seite, RSS, Sitemap und Suche, URL zurueckgemeldet, /data/... 404, robots.txt mit eigener Sitemap, Startseite = Blog-Übersicht mit SITE_NAME, keine Upstream-Marke
+[astro] [anycms] SITE_URL (http://127.0.0.1:4393) war beim Build nicht gesetzt. Astro liest security.allowedDomains nur beim Build: hinter einem Proxy ergeben Formular-POSTs (Admin-Login) 403. SITE_URL beim Build setzen (Docker: ARG SITE_URL) und neu bauen.
+E2E files Entwurf bestanden: 202 nach 11ms, MDX mit draft: true, /blog, RSS, Sitemap und Suche ohne Beitrag, keine Bestaetigung an Visibly, /data/... 404
+1515 ausgang ohneDaten: /./admin/posts [keins] -> 302 /admin/login | /./admin/posts [granted] -> 302 /admin/login | /x/../admin/posts [keins] -> 302 /admin/login | /x/../admin/posts [granted] -> 302 /admin/login | /./admin [keins] -> 302 /admin/login | /./admin [granted] -> 302 /admin/login | /x/../admin [keins] -> 302 /admin/login | /x/../admin [granted] -> 302 /admin/login
+E2E ohne Daten bestanden: Startseite und /blog 200 trotz unvollständiger site-config.json, Canonical und robots.txt aus SITE_URL, Speichern lässt site-config.ts unverändert
+[astro urls] [anycms] SITE_URL (http://127.0.0.1:4391) war beim Build nicht gesetzt. Astro liest security.allowedDomains nur beim Build: hinter einem Proxy ergeben Formular-POSTs (Admin-Login) 403. SITE_URL beim Build setzen (Docker: ARG SITE_URL) und neu bauen.
+1515 ausgang urlsUndEinwilligung: /./admin/posts [keins] -> 302 /admin/login | /./admin/posts [granted] -> 302 /admin/login | /x/../admin/posts [keins] -> 302 /admin/login | /x/../admin/posts [granted] -> 302 /admin/login | /./admin [keins] -> 302 /admin/login | /./admin [granted] -> 302 /admin/login | /x/../admin [keins] -> 302 /admin/login | /x/../admin [granted] -> 302 /admin/login
+E2E URLs und Einwilligung bestanden: Slugs mit ae/oe/ue/ss in Routen, Links, JSON-LD und Sitemap, 301 von alten und großgeschriebenen Schreibweisen und vom Schrägstrich am Ende (höchstens 2 Sprünge), 404 für unbekannte Slugs, keine offene Weiterleitung, gtag.js erst nach Zustimmung und genau einmal, Widerruf löscht _ga und _ga_* je Pfad und Domain, keine Abfrage und keine Messung auf fr/he, Bedienung per Tastatur
+[astro seiten] [anycms] SITE_URL (http://127.0.0.1:4387) war beim Build nicht gesetzt. Astro liest security.allowedDomains nur beim Build: hinter einem Proxy ergeben Formular-POSTs (Admin-Login) 403. SITE_URL beim Build setzen (Docker: ARG SITE_URL) und neu bauen.
+E2E Seitenlauf 1495 bestanden: /page/2 serverseitig mit Laufzeit-Beiträgen, 404 für nicht kanonische Seitenzahlen, CSP mit frame-ancestors, Cache und Einwilligung wie /blog, Banner bedienbar, Canonical /page/2, kein no-store
+E2E Lauf 1496 bestanden: getNotFoundTexts (DE/EN eingebaut, Rückfall Englisch, nur vollständige eigene Texte), 404-Seite deutsch bei de_DE, eigene Texte escaped mit festen Link-Zielen, fr_FR mit lang="en" am Block, Aufbau und Klassen unverändert
+E2E hinter Proxy bestanden: Origin = SITE_URL 302, evil.com und falscher Forwarded-Host 403, Build ohne SITE_URL warnt im Log
+[astro 1645] [anycms] SITE_URL (http://127.0.0.1:4383) war beim Build nicht gesetzt. Astro liest security.allowedDomains nur beim Build: hinter einem Proxy ergeben Formular-POSTs (Admin-Login) 403. SITE_URL beim Build setzen (Docker: ARG SITE_URL) und neu bauen.
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: k3.1: /blog/angriffe-markdown enthält ["<script","onerror","onload","javascript:","<svg","<iframe","<form","<input","<meta http-equiv","alert(1)"]
++ actual - expected
+
++ [
++   '<script',
++   'onerror',
++   'onload',
++   'javascript:',
++   '<svg',
++   '<iframe',
++   '<form',
++   '<input',
++   '<meta http-equiv',
++   'alert(1)'
++ ]
+- []
+
+    at pruefeOhneV1645 (file:///home/dev/wt/_rot-1645-astro/apps/astro/test/e2e.mjs:4724:12)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async test_1645_k3_1_markdownAngriffe (file:///home/dev/wt/_rot-1645-astro/apps/astro/test/e2e.mjs:4729:3)
+    at async lauf1645 (file:///home/dev/wt/_rot-1645-astro/apps/astro/test/e2e.mjs:4833:5)
+    at async file:///home/dev/wt/_rot-1645-astro/apps/astro/test/e2e.mjs:4858:1 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: [
+    '<script',
+    'onerror',
+    'onload',
+    'javascript:',
+    '<svg',
+    '<iframe',
+    '<form',
+    '<input',
+    '<meta http-equiv',
+    'alert(1)'
+  ],
+  expected: [],
+  operator: 'deepStrictEqual',
+  diff: 'simple'
+}
+
+Node.js v24.23.0

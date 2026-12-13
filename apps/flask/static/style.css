@@ -222,7 +222,9 @@ a:hover { text-decoration-thickness: 2px; }
   overflow-x: auto;
 }
 .prose pre code { background: none; padding: 0; }
-.prose table { width: 100%; border-collapse: collapse; margin: 0 0 1.2rem; font-size: 0.95rem; }
+/* Karte 1645: Inline-style aus dem Artikel (erlaubt ist u. a. width) darf die
+   Seite auf dem Handy nicht sprengen; eine breite Tabelle scrollt in sich. */
+.prose table { width: 100%; border-collapse: collapse; margin: 0 0 1.2rem; font-size: 0.95rem; display: block; overflow-x: auto; max-width: 100%; }
 .prose th, .prose td { border: 1px solid var(--border); padding: 0.5rem 0.65rem; text-align: left; }
 .prose th { background: var(--surface); }
 

@@ -391,6 +391,42 @@ aiac_test('Explicit KSES removes scripts and event handlers even as administrato
     aiac_test_assert(!str_contains($content, '<script') && !str_contains($content, 'onclick=') && !str_contains($content, 'javascript:'));
     aiac_test_assert(str_contains($content, '<p>Safe</p>'));
 });
+aiac_test('K4.4 Markdown-Zweig läuft durch KSES', static function () {
+    // Karte 1645: WordPress rendert kein Markdown (wpautop), und beide Formate
+    // gehen durch wp_kses_post. Der Test schreibt diesen Schutz fest.
+    global $article;
+    wp_set_current_user(1);
+    $article['content_format'] = 'markdown';
+    $article['content_html'] = '<p>Fallback</p>';
+    $article['content_markdown'] = implode("\n\n", [
+        'Text davor',
+        '<script>alert(1)</script>',
+        '<img src=x onerror=alert(1)>',
+        '<svg onload=alert(1)></svg>',
+        '<iframe src="https://evil.example"></iframe>',
+        '<form action="https://evil.example"><input name=p></form>',
+        '<meta http-equiv="refresh" content="0;url=https://evil.example">',
+        '<a href="javascript:alert(1)">klick</a>',
+        // Vertrag v002, A10: lockeres Inline-HTML.
+        'Text <svg/onload=alert(1)> x',
+        'Text <img/src=x onerror=alert(1)> Text',
+        '<a href="https://a.example"onmouseover="alert(1)">a</a>',
+        'Text <img src="x" onerror="alert(1)"x> Text',
+    ]);
+    aiac_process_article(42);
+    $content = strtolower(get_post(aiac_find_post(42))->post_content);
+    aiac_test_assert(str_contains($content, 'text davor'), 'Markdown-Text fehlt: ' . $content);
+    foreach (['<script', 'onerror', 'onload', '<svg', '<iframe', '<form', '<input', '<meta', 'href="javascript:'] as $verboten) {
+        aiac_test_assert(!str_contains($content, $verboten), $verboten . ' im post_content: ' . $content);
+    }
+    // Strukturprüfung (v002): kein Tag mit einem Attribut, das mit "on" beginnt.
+    aiac_test_assert(class_exists('WP_HTML_Tag_Processor'), 'WP_HTML_Tag_Processor fehlt (WordPress < 6.2)');
+    $tags = new WP_HTML_Tag_Processor($content);
+    while ($tags->next_tag()) {
+        $handler = $tags->get_attribute_names_with_prefix('on') ?? [];
+        aiac_test_assert($handler === [], $tags->get_tag() . ' mit ' . implode(',', $handler) . ': ' . $content);
+    }
+});
 aiac_test('Backslashes survive WordPress insert and update', static function () {
     global $article;
     $article['content_html'] = '<p>C:\\path\\file and \\d+</p>';

@@ -92,6 +92,18 @@
       prose-ol:list-decimal prose-ol:pl-6;
   }
 
+  /* Card 1645: inline style from the article (width is allowed) must not push
+     the page sideways on a phone; a wide table scrolls inside itself. */
+  .prose-custom img {
+    max-width: 100%;
+  }
+
+  .prose-custom table {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+
   .btn {
     @apply inline-flex items-center justify-center px-4 py-2 text-sm font-medium 
       rounded-md transition-all duration-200 focus:outline-none focus:ring-2 

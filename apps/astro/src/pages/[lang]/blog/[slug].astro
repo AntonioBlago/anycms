@@ -12,6 +12,7 @@ import { normalizeTagName } from '../../../lib/utils';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE, isValidLanguage, getLanguagePrefix } from '../../../config/languages';
 import { getTranslations } from '../../../config/i18n';
 import { marked } from 'marked';
+import { sanitize } from '../../../lib/sanitize';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -57,8 +58,9 @@ marked.use({
   }
 });
 
-// Convert markdown to HTML
-const contentHtml = marked(post.body);
+// Convert markdown to HTML, then clean it (card 1645) before it is split
+// for the CTAs. Raw HTML in the body passes marked unchanged.
+const contentHtml = sanitize(marked(post.body) as string);
 
 // Split content for multiple mid-article CTAs (Optimized 3-CTA strategy)
 const splitContentForCTAs = (html: string) => {
