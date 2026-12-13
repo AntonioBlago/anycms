@@ -338,7 +338,7 @@ def test_k1_7_seite_ohne_xss(client, pruefe) -> None:  # noqa: ANN001
 def test_k1_10_mobil_ohne_ueberlauf(client, pruefe) -> None:  # noqa: ANN001
     """K1.10: Bilder und Tabellen mit Inline-Breite bleiben in der Spalte."""
     import re
-    css = client.get("/static/style.css").get_data(as_text=True)
+    css = re.sub(r"/\*.*?\*/", "", client.get("/static/style.css").get_data(as_text=True), flags=re.S)
     regeln = {sel.strip(): koerper for sel, koerper in re.findall(r"([^{}]+)\{([^}]*)\}", css)}
 
     def hat(selektor: str, *deklarationen: str) -> bool:

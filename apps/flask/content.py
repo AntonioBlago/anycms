@@ -17,6 +17,7 @@ from datetime import datetime
 
 import markdown
 
+from sanitize import bereinigen
 from store import SLUG_RE, get_store, sichere_teile  # noqa: F401  (re-export)
 
 SITE_URL = os.environ.get("SITE_URL", "http://localhost:8080").rstrip("/")
@@ -74,6 +75,25 @@ def heading_id(text: str) -> str:
 
 
 
+# Nach nh3 stehen Attribute immer in doppelten Anfuehrungszeichen.
+_ID_ATTR = re.compile(r'\s+id="[^"]*"')
+
+
+def rendern(body: str, fmt: str) -> str:
+    """Den Koerper als bereinigtes HTML (Karte 1645).
+
+    Visibly liefert je nach Cluster Markdown ODER HTML; das Format sagt
+    welches. HTML durch einen Markdown-Parser zu schicken, zerlegt es. Jedes
+    Format, auch HTML und jedes unbekannte, laeuft durch dieselbe Bereinigung:
+    es gibt keinen Weg, auf dem der Koerper roh auf die Seite kommt.
+    """
+    if fmt == "markdown":
+        html = markdown.markdown(body or "", extensions=["extra", "sane_lists"])
+    else:
+        html = body or ""
+    return bereinigen(html)
+
+
 def _post(daten: dict) -> Post:
     """Eine Store-Zeile in einen Post, inklusive Lesezeit."""
     return Post(
@@ -104,18 +124,17 @@ def post_lesen(url_pfad: str) -> tuple[Post, str, list[dict]] | None:
         return None
 
     post = _post(daten)
-    # Visibly liefert je nach Cluster Markdown ODER HTML; das Format sagt
-    # welches. HTML durch einen Markdown-Parser zu schicken, zerlegt es.
-    html = (
-        markdown.markdown(post.body, extensions=["extra", "sane_lists"])
-        if post.fmt == "markdown"
-        else post.body
-    )
+    # Erst rendern, dann bereinigen, dann verankern: die Anker-ids stammen aus
+    # eigenem Code (heading_id) und duerfen nicht vom Inhalt kommen.
+    html = rendern(post.body, post.fmt)
 
     toc: list[dict] = []
 
     def _anker(m: re.Match[str]) -> str:
-        stufe, attrs, inner = m.group(1), m.group(2), m.group(3)
+        stufe, inner = m.group(1), m.group(3)
+        # Eine id aus dem Inhalt (attr_list {: #x }) weicht dem eigenen Anker,
+        # sonst truege die Ueberschrift zwei id-Attribute.
+        attrs = _ID_ATTR.sub("", m.group(2))
         text = _text_von(inner)
         kennung = heading_id(text)
         if kennung:

@@ -1,5 +1,7 @@
 flask>=3.0
 markdown>=3.7
+# Bereinigt gepulltes HTML vor der Ausgabe (Karte 1645), Allowlist wie Visibly.
+nh3>=0.3,<0.4
 ai-content-autopilot>=1.1.0
 gunicorn>=23.0
 
