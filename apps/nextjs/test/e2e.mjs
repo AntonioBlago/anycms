@@ -54,9 +54,41 @@ const A = {
   A7: '[x](JaVaScRiPt:alert(1)) und <a href="&#106;avascript:alert(1)">y</a>',
   A7html: '<p><a href="JaVaScRiPt:alert(1)">x</a> und <a href="&#106;avascript:alert(1)">y</a></p>',
   A8: '<iframe src="https://evil.example"></iframe>\n\n<form action="https://evil.example"><input name=p></form>\n\n<meta http-equiv="refresh" content="0;url=https://evil.example">',
+  // Vertrag v002: lockeres Inline-HTML (A10) und Steuerzeichen im Ziel (A12), HTML-Varianten,
+  // weil htmlparser2 (sanitize-html) anders parst als der Browser.
+  A10html: ['<p>Text <svg/onload=alert(1)> x</p>', '<p>Text <img/src=x onerror=alert(1)> Text</p>',
+    '<p><a href="https://a.example"onmouseover="alert(1)">a</a></p>', '<p>Text <img src="x" onerror="alert(1)"x> Text</p>'].join('\n'),
+  A12html: '<p><a href="java&#10;script:alert(1)">y</a></p>',
 };
 const V = ['<script', 'onclick', 'onerror', 'onload', 'javascript:', '<svg', '<iframe',
-  '<form', '<input', '<meta http-equiv', 'position', 'url(', 'alert(1)'];
+  '<form', '<input', '<meta http-equiv', 'position', 'url(', 'alert(1)', 'onmouseover'];
+
+// ── Vertrag v002: V als Strukturpruefung, nur echte Tags, kein maskierter Text ──
+const FREMDE_TAGS = new Set(['script', 'svg', 'iframe', 'form', 'input', 'meta']);
+const ENTITAET = { tab: '\t', newline: '\n', colon: ':', quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' };
+const entitaeten = (s) => s
+  .replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d)))
+  .replace(/&(tab|newline|colon|quot|apos|lt|gt|amp);/gi, (_, n) => ENTITAET[n.toLowerCase()]);
+function strukturVerstoesse(html) {
+  const treffer = [];
+  for (const [, tag, attrs] of (html ?? '').matchAll(/<([a-z][a-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    if (FREMDE_TAGS.has(tag.toLowerCase())) treffer.push(`<${tag.toLowerCase()}`);
+    for (const [, n, a, b, c] of attrs.matchAll(/([^\s"'/=>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+      const name = n.toLowerCase();
+      const wert = entitaeten(a ?? b ?? c ?? '');
+      if (name.startsWith('on')) treffer.push(name);
+      if (['href', 'src', 'action'].includes(name)) {
+        // Der Browser entfernt Tab, LF und CR im Ziel, dann fuehrende Steuerzeichen.
+        const ziel = wert.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+/, '').toLowerCase();
+        const schema = /^([a-z][a-z0-9+.-]*):/.exec(ziel);
+        if (schema && !['http', 'https', 'mailto'].includes(schema[1])) treffer.push(`${name}=${schema[1]}:`);
+      }
+      if (name === 'style' && /position|url\(/i.test(wert)) treffer.push('style');
+    }
+  }
+  return treffer;
+}
 
 const HARMLOS = [
   '## Erster Abschnitt', 'Ein Absatz mit **fett**, *kursiv* und [Link](https://example.com/).',
@@ -83,7 +115,7 @@ const ARTIKEL_1645 = {
   1645: artikel1645(1645, 'angriffe-markdown', 'markdown',
     [A.A3, A.A4, A.A5, A.A6, A.A7, A.A8].join('\n\n')),
   1646: artikel1645(1646, 'angriffe-html', 'html',
-    [A.A1html, A.A3, A.A4, A.A5, A.A6html, A.A7html, A.A8].join('\n')),
+    [A.A1html, A.A3, A.A4, A.A5, A.A6html, A.A7html, A.A8, A.A10html, A.A12html].join('\n')),
   1647: artikel1645(1647, 'stil-und-allowlist', 'html', [
     A.A2html,
     '<p class="x" onclick="alert(1)" data-x="1" id="behalten">Attribute</p>',
@@ -148,14 +180,18 @@ async function test_1645_k2_1_markdownAngriffe() {
   pruefe('K2.1 Markdown mit A3 bis A8 per Webhook ergibt die Seite', status === 200 && prose !== null, `HTTP ${status}`);
   const t = verbotenIn(prose);
   pruefe('K2.1 prose ohne Eintrag aus V (Markdown)', prose !== null && t.length === 0, JSON.stringify(t));
+  const st = strukturVerstoesse(prose);
+  pruefe('K2.1 prose ohne Strukturverstoss (Markdown)', prose !== null && st.length === 0, JSON.stringify(st));
 }
 
 async function test_1645_k2_2_htmlAngriffe() {
   const { status, seite } = await liefere1645(1646);
   const prose = proseBereich(seite);
-  pruefe('K2.2 HTML mit A1 und A3 bis A8 ergibt die Seite', status === 200 && prose !== null, `HTTP ${status}`);
+  pruefe('K2.2 HTML mit A1, A3 bis A8, A10 und A12 ergibt die Seite', status === 200 && prose !== null, `HTTP ${status}`);
   const t = verbotenIn(prose);
   pruefe('K2.2 prose ohne Eintrag aus V (HTML)', prose !== null && t.length === 0, JSON.stringify(t));
+  const st = strukturVerstoesse(prose);
+  pruefe('K2.2 prose mit A10 und A12 ohne Strukturverstoss (HTML)', prose !== null && st.length === 0, JSON.stringify(st));
   pruefe('K2.2 Text der Angriffe bleibt', (prose ?? '').includes('Absatz eins') && (prose ?? '').includes('klick'));
 }
 

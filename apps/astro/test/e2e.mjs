@@ -4664,9 +4664,41 @@ const A1645 = {
   A8: '<iframe src="https://evil.example"></iframe>\n\n<form action="https://evil.example"><input name=p></form>\n\n<meta http-equiv="refresh" content="0;url=https://evil.example">',
   // Die Aufteilung am </p> darf aus bereinigten Teilen kein Tag mit Handler machen.
   Aufteilung: '<p><a href="https://example.com/" title="</p><img src=x onerror=alert(1)>">t</a></p>',
+  // Vertrag v002: lockeres Inline-HTML (A10) und Steuerzeichen im Ziel (A12), HTML-Varianten,
+  // weil htmlparser2 (sanitize-html) anders parst als der Browser.
+  A10html: ['<p>Text <svg/onload=alert(1)> x</p>', '<p>Text <img/src=x onerror=alert(1)> Text</p>',
+    '<p><a href="https://a.example"onmouseover="alert(1)">a</a></p>', '<p>Text <img src="x" onerror="alert(1)"x> Text</p>'].join('\n'),
+  A12html: '<p><a href="java&#10;script:alert(1)">y</a></p>',
 };
 const V1645 = ['<script', 'onclick', 'onerror', 'onload', 'javascript:', '<svg', '<iframe',
-  '<form', '<input', '<meta http-equiv', 'position', 'url(', 'alert(1)'];
+  '<form', '<input', '<meta http-equiv', 'position', 'url(', 'alert(1)', 'onmouseover'];
+
+// ── Vertrag v002: V als Strukturpruefung, nur echte Tags, kein maskierter Text ──
+const FREMDE_TAGS = new Set(['script', 'svg', 'iframe', 'form', 'input', 'meta']);
+const ENTITAET = { tab: '\t', newline: '\n', colon: ':', quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' };
+const entitaeten = (s) => s
+  .replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d)))
+  .replace(/&(tab|newline|colon|quot|apos|lt|gt|amp);/gi, (_, n) => ENTITAET[n.toLowerCase()]);
+function strukturVerstoesse(html) {
+  const treffer = [];
+  for (const [, tag, attrs] of (html ?? '').matchAll(/<([a-z][a-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    if (FREMDE_TAGS.has(tag.toLowerCase())) treffer.push(`<${tag.toLowerCase()}`);
+    for (const [, n, a, b, c] of attrs.matchAll(/([^\s"'/=>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+      const name = n.toLowerCase();
+      const wert = entitaeten(a ?? b ?? c ?? '');
+      if (name.startsWith('on')) treffer.push(name);
+      if (['href', 'src', 'action'].includes(name)) {
+        // Der Browser entfernt Tab, LF und CR im Ziel, dann fuehrende Steuerzeichen.
+        const ziel = wert.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+/, '').toLowerCase();
+        const schema = /^([a-z][a-z0-9+.-]*):/.exec(ziel);
+        if (schema && !['http', 'https', 'mailto'].includes(schema[1])) treffer.push(`${name}=${schema[1]}:`);
+      }
+      if (name === 'style' && /position|url\(/i.test(wert)) treffer.push('style');
+    }
+  }
+  return treffer;
+}
 const HARMLOS1645 = [
   '## Erster Abschnitt', 'Ein Absatz mit **fett**, *kursiv* und [Link](https://example.com/).',
   '### Unterpunkt', '- eins\n- zwei', '1. erstens\n2. zweitens',
@@ -4722,6 +4754,8 @@ async function pruefeOhneV1645(SITE, slug, kriterium) {
     assert.ok(bereiche.length > 0, `${kriterium}: ${pfad} ohne prose-custom`);
     const treffer = verboten1645(bereiche.join('\n'));
     assert.deepEqual(treffer, [], `${kriterium}: ${pfad} enthält ${JSON.stringify(treffer)}`);
+    const struktur = strukturVerstoesse(bereiche.join('\n'));
+    assert.deepEqual(struktur, [], `${kriterium}: ${pfad} mit Strukturverstoss ${JSON.stringify(struktur)}`);
   }
 }
 
@@ -4825,7 +4859,7 @@ async function lauf1645(PORT) {
     await mdx1645(postsDir, 'aufteilung', [A1645.Aufteilung, ...Array.from({ length: 12 }, (_, i) => `Absatz ${i + 1}.`)].join('\n\n'));
     // content_format html: visibly-storage schreibt content_html als Body.
     await mdx1645(postsDir, 'angriffe-html',
-      [A1645.A1html, A1645.A3, A1645.A4, A1645.A5, A1645.A6html, A1645.A7html, A1645.A8].join('\n'));
+      [A1645.A1html, A1645.A3, A1645.A4, A1645.A5, A1645.A6html, A1645.A7html, A1645.A8, A1645.A10html, A1645.A12html].join('\n'));
     await mdx1645(postsDir, 'stil-und-allowlist', [
       A1645.A2html,
       '<p class="x" onclick="alert(1)" data-x="1" id="behalten">Attribute</p>',
@@ -4849,7 +4883,7 @@ async function lauf1645(PORT) {
     await test_1645_k3_7_bestand(SITE);
     await test_1645_k3_8_sprungziele(SITE);
     await test_1645_k3_9_mobilOhneUeberlauf(SITE);
-    console.log('E2E Lauf 1645 bestanden: Angriffe A1 bis A8 als Markdown und HTML auf /blog und /de/blog ohne Eintrag aus V, Stil nur aus der Allowlist, harmloses Markdown erhalten, Bestand bereinigt, Sprungziele vorhanden, CSS gegen Überlauf');
+    console.log('E2E Lauf 1645 bestanden: Angriffe A1 bis A8 als Markdown und HTML (dazu A10 und A12 als HTML, V auch als Strukturprüfung) auf /blog und /de/blog ohne Eintrag aus V, Stil nur aus der Allowlist, harmloses Markdown erhalten, Bestand bereinigt, Sprungziele vorhanden, CSS gegen Überlauf');
   } finally {
     server?.kill();
     if (postsDir) await rm(postsDir, { recursive: true, force: true });

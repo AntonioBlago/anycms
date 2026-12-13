@@ -407,18 +407,24 @@ aiac_test('K4.4 Markdown-Zweig läuft durch KSES', static function () {
         '<form action="https://evil.example"><input name=p></form>',
         '<meta http-equiv="refresh" content="0;url=https://evil.example">',
         '<a href="javascript:alert(1)">klick</a>',
+        // Vertrag v002, A10: lockeres Inline-HTML.
+        'Text <svg/onload=alert(1)> x',
+        'Text <img/src=x onerror=alert(1)> Text',
+        '<a href="https://a.example"onmouseover="alert(1)">a</a>',
+        'Text <img src="x" onerror="alert(1)"x> Text',
     ]);
     aiac_process_article(42);
     $content = strtolower(get_post(aiac_find_post(42))->post_content);
     aiac_test_assert(str_contains($content, 'text davor'), 'Markdown-Text fehlt: ' . $content);
-    foreach (['<script', 'onerror', 'onload', '<svg', '<iframe', '<input', '<meta', 'href="javascript:'] as $verboten) {
+    foreach (['<script', 'onerror', 'onload', '<svg', '<iframe', '<form', '<input', '<meta', 'href="javascript:'] as $verboten) {
         aiac_test_assert(!str_contains($content, $verboten), $verboten . ' im post_content: ' . $content);
     }
-    // Beleg für den Vertrag: ob KSES <form> (ohne Eingabefelder) stehen lässt,
-    // steht im CI-Log; der Vertrag erwartet es nicht, WordPress erlaubt form
-    // aber in $allowedposttags. Kein harter Check, bis boss entschieden hat.
-    if (class_exists('WP_CLI')) {
-        WP_CLI::log('K4.4 Beleg: <form ' . (str_contains($content, '<form') ? 'bleibt (allowedposttags)' : 'entfernt'));
+    // Strukturprüfung (v002): kein Tag mit einem Attribut, das mit "on" beginnt.
+    aiac_test_assert(class_exists('WP_HTML_Tag_Processor'), 'WP_HTML_Tag_Processor fehlt (WordPress < 6.2)');
+    $tags = new WP_HTML_Tag_Processor($content);
+    while ($tags->next_tag()) {
+        $handler = $tags->get_attribute_names_with_prefix('on') ?? [];
+        aiac_test_assert($handler === [], $tags->get_tag() . ' mit ' . implode(',', $handler) . ': ' . $content);
     }
 });
 aiac_test('Backslashes survive WordPress insert and update', static function () {

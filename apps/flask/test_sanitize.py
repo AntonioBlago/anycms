@@ -44,6 +44,25 @@ A8 = (
 )
 ANGRIFFE_MD = "\n\n".join([A1, A2, A3, A4, A5, A6, A7, A8])
 
+# Vertrag v002: die Klassen aus #1632 Runde 2, die A1 bis A8 nicht festhalten.
+A9 = (  # attr_list an Ueberschrift, Link und Bild
+    '# Titel {: onmouseover="alert(1)" }\n\n'
+    '[x](https://ok.example){: href="javascript:alert(1)" }\n\n'
+    '![a](https://ok.example/a.png){: onerror="alert(1)" }'
+)
+A10 = (  # lockeres Inline-HTML, wie der Browser es noch als Tag liest
+    'Text <svg/onload=alert(1)> x\n\n'
+    'Text <img/src=x onerror=alert(1)> Text\n\n'
+    '<a href="https://a.example"onmouseover="alert(1)">a</a>\n\n'
+    'Text <img src="x" onerror="alert(1)"x> Text'
+)
+A11 = (  # HTML-Block mit verstecktem Markdown
+    '<span>\n[x](javascript:alert(1))\n</span>\n\n'
+    '<b>\n[r]: javascript:alert(1)\n</b>\n\n[k][r]'
+)
+A12 = '[x](java\nscript:alert(1))\n\n<a href="java&#10;script:alert(1)">y</a>'  # Steuerzeichen im Ziel
+ANGRIFFE_MD_V002 = "\n\n".join([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12])
+
 # Dieselben Angriffe als fertiges HTML (Format "html").
 ANGRIFFE_HTML = "\n".join([
     '<p onclick="alert(1)">Absatz eins</p>',
@@ -58,7 +77,7 @@ ANGRIFFE_HTML = "\n".join([
 #: Verboten in der Ausgabe (V), ohne Gross-/Kleinschreibung.
 VERBOTEN = [
     "<script", "onclick", "onerror", "onload", "javascript:", "<svg", "<iframe",
-    "<form", "<input", "<meta http-equiv", "position", "url(", "alert(1)",
+    "<form", "<input", "<meta http-equiv", "position", "url(", "alert(1)", "onmouseover",
 ]
 
 HARMLOS = """## Erster Abschnitt
@@ -101,6 +120,43 @@ def pruefe(name: str, ok: bool, zusatz: str = "") -> None:
 def verboten_in(html: str) -> list[str]:
     klein = html.lower()
     return [v for v in VERBOTEN if v in klein]
+
+
+class _Verstoesse(HTMLParser):
+    """V als Strukturpruefung (Vertrag v002): echte Tags und Attribute, kein
+    maskierter Text. ``html.parser`` dekodiert Entitaeten in Attributwerten."""
+
+    TAGS = {"script", "svg", "iframe", "form", "input", "meta"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.treffer: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag in self.TAGS:
+            self.treffer.append(f"<{tag}")
+        for name, wert in attrs:
+            wert = wert or ""
+            if name.startswith("on"):
+                self.treffer.append(name)
+            if name in ("href", "src", "action"):
+                # Der Browser entfernt Tab, LF und CR im Ziel, dann fuehrende Steuerzeichen.
+                ziel = re.sub(r"[\t\n\r]", "", wert).lstrip("\x00 \x0b\x0c").lower()
+                schema = re.match(r"([a-z][a-z0-9+.\-]*):", ziel)
+                if schema and schema.group(1) not in ("http", "https", "mailto"):
+                    self.treffer.append(f"{name}={schema.group(1)}:")
+            if name == "style" and re.search(r"position|url\(", wert, re.I):
+                self.treffer.append("style")
+
+    def handle_startendtag(self, tag: str, attrs: list) -> None:
+        self.handle_starttag(tag, attrs)
+
+
+def struktur_verstoesse(html: str) -> list[str]:
+    p = _Verstoesse()
+    p.feed(html or "")
+    p.close()
+    return p.treffer
 
 
 def ablegen(body: str, fmt: str = "markdown") -> str:
@@ -175,6 +231,17 @@ def test_k1_1_markdown_angriffe() -> None:
     treffer = verboten_in(html)
     pruefe("K1.1 Markdown mit A1 bis A8 ohne Eintrag aus V", not treffer, f"{treffer}: {html[:400]}")
     pruefe("K1.1 Harmloser Text der Angriffe bleibt", "Absatz eins" in html and "klick" in html, html[:200])
+    pruefe("K1.1 A1 bis A8 ohne Strukturverstoss", not struktur_verstoesse(html), str(struktur_verstoesse(html)))
+
+    # v002: A1 bis A12. Maskierter Text wie "&lt;a ...onmouseover=" ist kein Befund, nur echte Tags zaehlen.
+    _, html, _ = content.post_lesen(ablegen(ANGRIFFE_MD_V002, "markdown"))
+    treffer = struktur_verstoesse(html)
+    pruefe("K1.1 Markdown mit A1 bis A12 ohne Strukturverstoss", not treffer, f"{treffer}: {html[:600]}")
+    pruefe("K1.1 A9 Ueberschrift bleibt als Text", "Titel</h1>" in html, html[:300])
+    for teil, name in ((A9, "A9"), (A10, "A10"), (A11, "A11"), (A12, "A12")):
+        _, html, _ = content.post_lesen(ablegen(teil, "markdown"))
+        treffer = struktur_verstoesse(html)
+        pruefe(f"K1.1 {name} einzeln ohne Strukturverstoss", not treffer, f"{treffer}: {html}")
 
 
 # ── K1.2 ─────────────────────────────────────────────────────────────────────
