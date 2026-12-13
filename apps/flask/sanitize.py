@@ -33,9 +33,11 @@ _RUECKSPRUNG = re.compile(r'(?:&nbsp;| )?<a href="#(fnref[^"]*)"[^>]*>.*?</a>',
 _ID = re.compile(r'\sid="([^"]*)"')
 
 
-def bereinigen(html: str | None) -> str:
-    """HTML auf die Allowlist des Push-Wegs reduzieren."""
-    sauber = nh3.clean(
+def nur_nh3(html: str | None) -> str:
+    """Nur der nh3-Lauf mit der Allowlist. ``post_lesen`` ruft ihn als letzten
+    Schritt nach den eigenen Regex noch einmal auf (Karte 1645, B1): nh3 vor
+    0.3.7 maskiert ``>`` in Attributwerten nicht, und die Regex schneiden dort."""
+    return nh3.clean(
         html or "",
         tags=TAGS,
         attributes=ATTRIBUTES,
@@ -43,5 +45,10 @@ def bereinigen(html: str | None) -> str:
         link_rel=None,
         filter_style_properties=STYLE_PROPERTIES,
     )
+
+
+def bereinigen(html: str | None) -> str:
+    """HTML auf die Allowlist des Push-Wegs reduzieren."""
+    sauber = nur_nh3(html)
     ids = set(_ID.findall(sauber))
     return _RUECKSPRUNG.sub(lambda m: m.group(0) if m.group(1) in ids else "", sauber)

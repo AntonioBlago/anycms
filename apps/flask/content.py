@@ -17,7 +17,7 @@ from datetime import datetime
 
 import markdown
 
-from sanitize import bereinigen
+from sanitize import bereinigen, nur_nh3
 from store import SLUG_RE, get_store, sichere_teile  # noqa: F401  (re-export)
 
 SITE_URL = os.environ.get("SITE_URL", "http://localhost:8080").rstrip("/")
@@ -142,7 +142,9 @@ def post_lesen(url_pfad: str) -> tuple[Post, str, list[dict]] | None:
         return f'<h{stufe}{attrs} id="{kennung}">{inner}</h{stufe}>'
 
     html = re.sub(r"<h([23])([^>]*)>(.*?)</h\1>", _anker, html, flags=re.S | re.I)
-    return post, html, toc
+    # Schlussbereinigung: die Regex oben und in bereinigen() arbeiten auf HTML-Text
+    # und koennen ein Attribut aufbrechen; nh3 stellt danach wieder gueltiges HTML her.
+    return post, nur_nh3(html), toc
 
 
 

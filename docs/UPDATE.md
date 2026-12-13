@@ -100,7 +100,7 @@ files over; otherwise copy them.
 
 | Starter | Files to take over | Dependency | Test that confirms it |
 |---|---|---|---|
-| Flask | `apps/flask/sanitize.py`, `apps/flask/sanitize_allowlist.json`, in `apps/flask/content.py` the function `rendern` and its call in `post_lesen`, the `.prose table` rule in `apps/flask/static/style.css` | `nh3>=0.3,<0.4` in `requirements.txt`, then `pip install -r requirements.txt` | `python test_sanitize.py` |
+| Flask | `apps/flask/sanitize.py`, `apps/flask/sanitize_allowlist.json`, in `apps/flask/content.py` the function `rendern`, its call in `post_lesen` and the final `nur_nh3` call at the end of `post_lesen`, the `.prose table` rule in `apps/flask/static/style.css` | `nh3>=0.3.7,<0.4` in `requirements.txt`, then `pip install -r requirements.txt` | `python test_sanitize.py` |
 | Next.js | `apps/nextjs/lib/sanitize.ts`, `apps/nextjs/lib/sanitize-allowlist.json`, in `apps/nextjs/lib/posts.ts` the `sanitize(…)` line in `getPost`, the `.prose table` rule in `apps/nextjs/app/globals.css` | `npm install sanitize-html@^2.18` and `npm install -D @types/sanitize-html` | `npm run build && node test/e2e.mjs` (checks `test_1645_k2_*`) |
 | Astro | `apps/astro/src/lib/sanitize.ts`, `apps/astro/src/lib/sanitize-allowlist.json`, in `src/pages/blog/[slug].astro` and `src/pages/[lang]/blog/[slug].astro` the line `const contentHtml = sanitize(marked(post.body) as string);` plus its import, the `.prose-custom img` and `.prose-custom table` rules in `src/assets/styles/global.css` | `npm install sanitize-html@^2.18` | `npm run build && node test/e2e.mjs` (run `lauf1645`) |
 
