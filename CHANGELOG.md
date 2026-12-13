@@ -88,7 +88,7 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
   path: `.github/sanitize-allowlist.json`, taken from visibly-app
   `shared/services/html_sanitize_service.py` at commit `dbf89256d`, with a
   byte-identical copy per app that CI compares. New dependencies: `nh3`
-  (Flask, `>=0.3,<0.4`) and `sanitize-html` (Next.js and Astro, `^2.18`).
+  (Flask, `>=0.3.7,<0.4`) and `sanitize-html` (Next.js and Astro, `^2.18`).
   `style` keeps only the allowed properties, never `url(` or `expression(`.
   Existing articles are cleaned too, without a migration. Visible losses:
   footnote markers lose their superscript and the back link (all three),
