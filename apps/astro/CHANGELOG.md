@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Article content is cleaned before output (2026-12-13, #1645): `/blog/<slug>` and
+  `/<lang>/blog/<slug>` run the body through `marked` and then through `sanitize-html` with the
+  same allowlist Visibly uses on its push path (`src/lib/sanitize-allowlist.json`, a copy of
+  `.github/sanitize-allowlist.json`), before the content is split around the CTAs. Scripts, event
+  handlers, `javascript:` targets, `iframe`, `form`, `svg` and `meta` no longer reach the page;
+  `style` keeps only the allowed properties, never `url(` or `expression(`. Markdown and HTML
+  articles, posts saved in the admin editor and files written before this change are all cleaned
+  at request time, without a migration. Operators need to do nothing. Visible losses: `class`
+  (including language classes on code blocks), `align` on tables, `title`, `loading`, `width` and
+  `height` on images, and footnote markers (superscript) with their back links. Wide tables scroll
+  inside the article and images stay within its width on small screens. The CSP is unchanged and
+  remains the second line.
 - Content Security Policy (2026-12-08, #1430): header on every HTML page, `script-src 'self'` plus
   hashes of the own inline scripts (`src/lib/csp.ts`), no `'unsafe-inline'`. Google hosts only
   with the cookie `anycms-consent=granted` (rule `gaFreigabe`, applied in `src/middleware.ts`), a
