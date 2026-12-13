@@ -4727,6 +4727,16 @@ async function pruefeOhneV1645(SITE, slug, kriterium) {
 
 async function test_1645_k3_1_markdownAngriffe(SITE) {
   await pruefeOhneV1645(SITE, 'angriffe-markdown', 'k3.1');
+  // Die Aufteilung am </p> macht aus einem maskierten Attributwert kein Tag.
+  for (const { pfad, seite } of await beidePfade1645(SITE, 'aufteilung')) {
+    const bereiche = proseBereiche1645(seite);
+    assert.ok(bereiche.length > 1, `k3.1: ${pfad} wurde nicht aufgeteilt`);
+    const prose = bereiche.join('\n');
+    // Attributwerte leeren: ein maskierter Wert wie title="&lt;img onerror…" ist Text, kein Handler.
+    const nurTags = prose.replace(/"[^"]*"/g, '""');
+    assert.doesNotMatch(nurTags, /<[a-z][^>]*\son[a-z]+\s*=/i, `k3.1: ${pfad} enthält nach der Aufteilung ein Tag mit Handler`);
+    assert.doesNotMatch(prose, /<img\b[^>]*src="?x/i, `k3.1: ${pfad} enthält das Bild aus dem Attributwert als Tag`);
+  }
 }
 
 async function test_1645_k3_2_htmlAngriffe(SITE) {
@@ -4810,7 +4820,9 @@ async function lauf1645(PORT) {
     postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-1645-'));
     await mkdir(path.join(postsDir, 'de'));
     await mdx1645(postsDir, 'angriffe-markdown',
-      [A1645.A3, A1645.A4, A1645.A5, A1645.A6, A1645.A7, A1645.A8, A1645.Aufteilung].join('\n\n'));
+      [A1645.A3, A1645.A4, A1645.A5, A1645.A6, A1645.A7, A1645.A8].join('\n\n'));
+    // Kein Teil von A: eigener Artikel, damit V nur den Korpus misst.
+    await mdx1645(postsDir, 'aufteilung', [A1645.Aufteilung, ...Array.from({ length: 12 }, (_, i) => `Absatz ${i + 1}.`)].join('\n\n'));
     // content_format html: visibly-storage schreibt content_html als Body.
     await mdx1645(postsDir, 'angriffe-html',
       [A1645.A1html, A1645.A3, A1645.A4, A1645.A5, A1645.A6html, A1645.A7html, A1645.A8].join('\n'));
