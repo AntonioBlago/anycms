@@ -391,6 +391,36 @@ aiac_test('Explicit KSES removes scripts and event handlers even as administrato
     aiac_test_assert(!str_contains($content, '<script') && !str_contains($content, 'onclick=') && !str_contains($content, 'javascript:'));
     aiac_test_assert(str_contains($content, '<p>Safe</p>'));
 });
+aiac_test('K4.4 Markdown-Zweig läuft durch KSES', static function () {
+    // Karte 1645: WordPress rendert kein Markdown (wpautop), und beide Formate
+    // gehen durch wp_kses_post. Der Test schreibt diesen Schutz fest.
+    global $article;
+    wp_set_current_user(1);
+    $article['content_format'] = 'markdown';
+    $article['content_html'] = '<p>Fallback</p>';
+    $article['content_markdown'] = implode("\n\n", [
+        'Text davor',
+        '<script>alert(1)</script>',
+        '<img src=x onerror=alert(1)>',
+        '<svg onload=alert(1)></svg>',
+        '<iframe src="https://evil.example"></iframe>',
+        '<form action="https://evil.example"><input name=p></form>',
+        '<meta http-equiv="refresh" content="0;url=https://evil.example">',
+        '<a href="javascript:alert(1)">klick</a>',
+    ]);
+    aiac_process_article(42);
+    $content = strtolower(get_post(aiac_find_post(42))->post_content);
+    aiac_test_assert(str_contains($content, 'text davor'), 'Markdown-Text fehlt: ' . $content);
+    foreach (['<script', 'onerror', 'onload', '<svg', '<iframe', '<input', '<meta', 'href="javascript:'] as $verboten) {
+        aiac_test_assert(!str_contains($content, $verboten), $verboten . ' im post_content: ' . $content);
+    }
+    // Beleg für den Vertrag: ob KSES <form> (ohne Eingabefelder) stehen lässt,
+    // steht im CI-Log; der Vertrag erwartet es nicht, WordPress erlaubt form
+    // aber in $allowedposttags. Kein harter Check, bis boss entschieden hat.
+    if (class_exists('WP_CLI')) {
+        WP_CLI::log('K4.4 Beleg: <form ' . (str_contains($content, '<form') ? 'bleibt (allowedposttags)' : 'entfernt'));
+    }
+});
 aiac_test('Backslashes survive WordPress insert and update', static function () {
     global $article;
     $article['content_html'] = '<p>C:\\path\\file and \\d+</p>';

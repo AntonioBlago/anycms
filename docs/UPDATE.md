@@ -90,6 +90,25 @@ That range has no upper bound. If you want to decide about a new major
 version yourself, add `<2` in your copy. For `app.py` and `store.py` compare
 with upstream as above.
 
+### Card 1645: clean pulled content
+
+Security fix (#1645) for your own copy of the Flask, Next.js or Astro
+starter. Articles are cleaned when the page is rendered, so articles you
+already have are shown clean as well, without a migration and without a
+schema change. With a clone, `git checkout upstream/main -- <files>` takes the
+files over; otherwise copy them.
+
+| Starter | Files to take over | Dependency | Test that confirms it |
+|---|---|---|---|
+| Flask | `apps/flask/sanitize.py`, `apps/flask/sanitize_allowlist.json`, in `apps/flask/content.py` the function `rendern` and its call in `post_lesen`, the `.prose table` rule in `apps/flask/static/style.css` | `nh3>=0.3,<0.4` in `requirements.txt`, then `pip install -r requirements.txt` | `python test_sanitize.py` |
+| Next.js | `apps/nextjs/lib/sanitize.ts`, `apps/nextjs/lib/sanitize-allowlist.json`, in `apps/nextjs/lib/posts.ts` the `sanitize(…)` line in `getPost`, the `.prose table` rule in `apps/nextjs/app/globals.css` | `npm install sanitize-html@^2.18` and `npm install -D @types/sanitize-html` | `npm run build && node test/e2e.mjs` (checks `test_1645_k2_*`) |
+| Astro | `apps/astro/src/lib/sanitize.ts`, `apps/astro/src/lib/sanitize-allowlist.json`, in `src/pages/blog/[slug].astro` and `src/pages/[lang]/blog/[slug].astro` the line `const contentHtml = sanitize(marked(post.body) as string);` plus its import, the `.prose-custom img` and `.prose-custom table` rules in `src/assets/styles/global.css` | `npm install sanitize-html@^2.18` | `npm run build && node test/e2e.mjs` (run `lauf1645`) |
+
+The allowlist JSON must stay byte-identical to `.github/sanitize-allowlist.json`;
+`node .github/scripts/allowlist-gleich.mjs` checks that in a clone. If your
+theme relied on `class` in article HTML (code highlighting, footnote styles),
+see the losses listed in the CHANGELOG.
+
 ## Compatibility with Visibly
 
 All connectors implement the same [contract](CONTRACT.md): the signed webhook
