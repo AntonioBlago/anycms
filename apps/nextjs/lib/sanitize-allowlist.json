@@ -1,0 +1,80 @@
+{
+  "herkunft": {
+    "repo": "visibly-app",
+    "pfad": "shared/services/html_sanitize_service.py",
+    "commit": "dbf89256d",
+    "zweig": "develop"
+  },
+  "tags": [
+    "a",
+    "article",
+    "b",
+    "blockquote",
+    "br",
+    "caption",
+    "code",
+    "div",
+    "em",
+    "figcaption",
+    "figure",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "s",
+    "section",
+    "span",
+    "strong",
+    "table",
+    "tbody",
+    "td",
+    "th",
+    "thead",
+    "tr",
+    "u",
+    "ul"
+  ],
+  "attributes": {
+    "*": [
+      "id",
+      "style"
+    ],
+    "a": [
+      "href",
+      "title"
+    ],
+    "img": [
+      "alt",
+      "src"
+    ]
+  },
+  "style_properties": [
+    "background-color",
+    "border",
+    "border-collapse",
+    "border-left",
+    "border-radius",
+    "color",
+    "font-style",
+    "font-weight",
+    "margin",
+    "padding",
+    "text-align",
+    "width"
+  ],
+  "url_schemes": [
+    "http",
+    "https",
+    "mailto"
+  ]
+}
