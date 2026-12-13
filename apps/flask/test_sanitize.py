@@ -62,6 +62,12 @@ A11 = (  # HTML-Block mit verstecktem Markdown
 )
 A12 = '[x](java\nscript:alert(1))\n\n<a href="java&#10;script:alert(1)">y</a>'  # Steuerzeichen im Ziel
 ANGRIFFE_MD_V002 = "\n\n".join([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12])
+# A13 (Runde 2, data-security B1): `>` und `</…>` in einem Attributwert. nh3 0.3.0 bis 0.3.6
+# maskieren sie nicht; die Regex nach nh3 (Anker, Ruecksprung) schnitten dort und bauten ein <img onerror>.
+A13 = [
+    '<h2 id="x>y</h2><img src=x onerror=alert(1)>">t</h2>',
+    '<p><a href="#fnref:1" id="a>b</a><img src=x onerror=alert(1)>">t</a></p>',
+]
 
 # Dieselben Angriffe als fertiges HTML (Format "html").
 ANGRIFFE_HTML = "\n".join([
@@ -369,8 +375,37 @@ def test_k1_9_sprungziele_vorhanden() -> None:
     pruefe("K1.9 Kein Ruecksprung ins Leere", "#fnref:1" not in html or 'id="fnref:1"' in html, html)
 
 
+# ── K1.1, A13 ────────────────────────────────────────────────────────────────
+def test_k1_1_a13_attributwert_nach_nh3() -> None:
+    import sanitize
+    for fmt in ("markdown", "html"):
+        for i, teil in enumerate(A13, 1):
+            _, html, _ = content.post_lesen(ablegen(teil, fmt))
+            treffer = struktur_verstoesse(html)
+            pruefe(f"K1.1 A13.{i} ({fmt}) ohne Strukturverstoss", not treffer, f"{treffer}: {html}")
+
+    # Ausgabe wie nh3 0.3.0 simulieren: der erste nh3-Lauf laesst den Attributwert unmaskiert
+    # (fuer A13 ist das die Eingabe selbst). Ohne Schlussbereinigung in post_lesen wird das rot.
+    echt = sanitize.nh3.clean
+    for i, teil in enumerate(A13, 1):
+        aufrufe = [0]
+
+        def alt_nh3(html, *args, **kwargs):
+            aufrufe[0] += 1
+            return html if aufrufe[0] == 1 else echt(html, *args, **kwargs)
+
+        sanitize.nh3.clean = alt_nh3
+        try:
+            _, html, _ = content.post_lesen(ablegen(teil, "html"))
+        finally:
+            sanitize.nh3.clean = echt
+        treffer = struktur_verstoesse(html)
+        pruefe(f"K1.1 A13.{i} mit nh3-Altausgabe ohne Strukturverstoss", not treffer, f"{treffer}: {html}")
+
+
 TESTS = [
     test_k1_1_markdown_angriffe,
+    test_k1_1_a13_attributwert_nach_nh3,
     test_k1_2_html_und_unbekanntes_format,
     test_k1_3_allowlist_aus_json,
     test_k1_4_harmlos_unveraendert,
