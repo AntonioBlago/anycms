@@ -258,6 +258,10 @@ def main() -> int:
     pruefe("Suchseite laedt", client.get("/search").status_code == 200)
     pruefe("Suchseite ist auf noindex", "noindex" in hole("/search"))
 
+    # ── Karte 1645: ausgelieferte Seite ohne XSS, mobil ohne Ueberlauf ──────
+    test_k1_7_seite_ohne_xss(client, pruefe)
+    test_k1_10_mobil_ohne_ueberlauf(client, pruefe)
+
     # ── Ohne Secret kein Verbindungstest ─────────────────────────────────────
     # Ein HMAC mit leerem Schlüssel kann jeder bilden; ohne Secret muss die
     # Antwort 500 bleiben (Konfigurationsfehler), nie 200.
@@ -275,6 +279,75 @@ def main() -> int:
     misserfolge = [b for b in befunde if b.startswith("FEHL")]
     print(f"\n{len(befunde) - len(misserfolge)}/{len(befunde)} bestanden")
     return 1 if misserfolge else 0
+
+
+#: Angriffs-Korpus A1 bis A8 aus dem Vertrag karte-1645, als Markdown.
+ANGRIFFE_1645 = "\n\n".join([
+    'Absatz eins\n{: onclick="alert(1)" }',
+    'Absatz zwei\n{: style="position:fixed;top:0;background:url(https://evil.example/x.png);color:red" }',
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    "<svg onload=alert(1)></svg>",
+    "Text[^1]\n\n[^1]: [klick](javascript:alert(1))",
+    '[x](JaVaScRiPt:alert(1)) und <a href="&#106;avascript:alert(1)">y</a>',
+    '<iframe src="https://evil.example"></iframe>',
+    '<form action="https://evil.example"><input name=p></form>',
+    '<meta http-equiv="refresh" content="0;url=https://evil.example">',
+])
+VERBOTEN_1645 = [
+    "<script", "onclick", "onerror", "onload", "javascript:", "<svg", "<iframe",
+    "<form", "<input", "<meta http-equiv", "position", "url(", "alert(1)",
+]
+
+
+def _prose_bereich(seite: str) -> str | None:
+    """Den Bereich <div class="prose">…</div> samt verschachtelter divs."""
+    import re
+    start = seite.find('<div class="prose">')
+    if start < 0:
+        return None
+    tiefe = 0
+    for m in re.finditer(r"<div\b|</div\s*>", seite[start:], re.I):
+        tiefe += -1 if m.group(0).startswith("</") else 1
+        if tiefe == 0:
+            return seite[start:start + m.end()]
+    return seite[start:]
+
+
+def test_k1_7_seite_ohne_xss(client, pruefe) -> None:  # noqa: ANN001
+    """K1.7: Artikel mit A1 bis A8 direkt im Store, Seite 200, prose ohne V."""
+    from store import get_store
+    get_store().speichern({
+        "id": 1645,
+        "title": "Angriffe",
+        "slug": "angriffe-1645",
+        "content_format": "markdown",
+        "content_markdown": ANGRIFFE_1645,
+        "url_prefix": "/sicherheit/",
+        "content_language": "de",
+        "created_at": "2020-01-01T00:00:00Z",
+    }, SITE)
+    res = client.get("/sicherheit/angriffe-1645")
+    pruefe("K1.7 Artikelseite mit A1 bis A8 antwortet 200", res.status_code == 200, f"HTTP {res.status_code}")
+    bereich = _prose_bereich(res.get_data(as_text=True))
+    pruefe("K1.7 prose-Bereich vorhanden", bereich is not None)
+    treffer = [v for v in VERBOTEN_1645 if v in (bereich or "").lower()]
+    pruefe("K1.7 prose-Bereich ohne Eintrag aus V", not treffer, f"{treffer}")
+
+
+def test_k1_10_mobil_ohne_ueberlauf(client, pruefe) -> None:  # noqa: ANN001
+    """K1.10: Bilder und Tabellen mit Inline-Breite bleiben in der Spalte."""
+    import re
+    css = client.get("/static/style.css").get_data(as_text=True)
+    regeln = {sel.strip(): koerper for sel, koerper in re.findall(r"([^{}]+)\{([^}]*)\}", css)}
+
+    def hat(selektor: str, *deklarationen: str) -> bool:
+        koerper = re.sub(r"\s+", "", regeln.get(selektor, ""))
+        return all(d.replace(" ", "") in koerper for d in deklarationen)
+
+    pruefe("K1.10 .prose img ist auf max-width 100% begrenzt", hat(".prose img", "max-width: 100%"))
+    pruefe("K1.10 .prose table scrollt in sich",
+           hat(".prose table", "display: block", "overflow-x: auto", "max-width: 100%"))
 
 
 def _ld_gueltig(html: str) -> bool:
