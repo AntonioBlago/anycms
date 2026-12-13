@@ -1,0 +1,15 @@
+# Karte 1645 K3.5, Build-Grep Astro
+Datum: 2026-12-13T16:00:22+01:00
+Commit: 71fbf0d (Arbeitsbaum ohne Änderungen unter apps/astro)
+Befehle: cd apps/astro && npm ci --no-audit --no-fund && npm run build; cd ../.. && grep -rl "allowedSchemes" apps/astro/dist/client; git diff feadbc3 -- apps/astro/src/lib/csp.ts apps/astro/src/middleware.ts
+Node: v24.23.0, astro 7.4.14, sanitize-html 2.18.2
+
+## Treffer im Client-Bundle (dist/client), Muster allowedSchemes wie im Vertrag, zusätzlich sanitize-html
+grep-Exit: 1 (1 = kein Treffer)
+
+## Gegenprobe: dasselbe Muster im Server-Bundle (dist/server)
+apps/astro/dist/server/chunks/sanitize_C-ixNTBx.mjs
+grep-Exit: 0
+
+## git diff feadbc3 -- csp.ts middleware.ts (leer = unverändert)
+Zeilen: 0

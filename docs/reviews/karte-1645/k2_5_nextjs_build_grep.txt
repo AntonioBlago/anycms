@@ -1,0 +1,13 @@
+# Karte 1645 K2.5, Build-Grep Next.js
+Datum: 2026-12-13T15:59:59+01:00
+Commit: 71fbf0d (Arbeitsbaum ohne Änderungen unter apps/nextjs)
+Befehle: cd apps/nextjs && npm ci --no-audit --no-fund && npm run build; cd ../.. && grep -rl "sanitize-html\|allowedSchemes" apps/nextjs/.next/static
+Node: v24.23.0, npm 11.21.3, next 15.5.29, sanitize-html 2.18.2
+
+## Treffer im Client-Bundle (.next/static)
+grep-Exit: 1 (1 = kein Treffer)
+
+## Gegenprobe: dasselbe Muster im Server-Bundle (.next/server), zeigt, dass der Grep greift
+apps/nextjs/.next/server/chunks/890.js
+apps/nextjs/.next/server/chunks/460.js
+grep-Exit: 0

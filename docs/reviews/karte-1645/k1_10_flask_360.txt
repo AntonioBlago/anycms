@@ -1,0 +1,13 @@
+# Karte 1645 K1.10, Prüfung bei 360 px (Flask)
+Datum: 2026-12-13T15:03:50.360Z
+URL: http://127.0.0.1:8455/blog/k1-10-mobil (HTTP 200)
+Viewport: 360 x 780, Playwright chromium-headless-shell
+document.documentElement.scrollWidth: 360
+document.documentElement.clientWidth: 360
+Bedingung scrollWidth <= 360: erfüllt
+Tabellen: [{"style":"width:900px","display":"block","breite":320,"scrollWidth":320,"clientWidth":320},{"style":null,"display":"block","breite":320,"scrollWidth":320,"clientWidth":320}]
+Bilder: [{"style":"width:2000px","breite":320}]
+Screenshot: k1_10_flask_360.png
+Artikel: Markdown mit A2 als attr_list (Inline-style), Bild 2000 x 120 px mit style="width:2000px" (lokal ausgeliefert über http://127.0.0.1:8456), Tabelle mit style="width:900px", schmale Markdown-Tabelle ohne style.
+Sichtprüfung: kein waagerechter Seiten-Scroll; das Bild ist auf 320 px begrenzt, die breite Tabelle bricht ihre Zellen in 320 px um. A2 behält nur color:red (rot), kein position/background.
+Hinweis schmale Tabelle (code-reviewer, display:block): Das Element ist 320 px breit, die Zellen nehmen aber nur ihre Inhaltsbreite ein (etwa 80 px, im Screenshot sichtbar). Sie füllt die Spalte also nicht mehr aus wie vorher mit display:table und width:100%. Kein Überlauf, nur Optik.

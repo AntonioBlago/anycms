@@ -1,0 +1,108 @@
+# Karte 1645 K2.1, lokale Rotprobe Next.js (boss-Entscheid A1)
+Datum: 2026-12-13T16:01:13+01:00
+Commit: 2e4461a (test(nextjs): Karte 1645 K2.1-K2.4, K2.6-K2.9 rot vor dem Fix), Detached-Worktree /home/dev/wt/_rot-1645-nextjs
+Befehl: cd apps/nextjs && npm ci --no-audit --no-fund && npm run build && node test/e2e.mjs
+Build-Exit: 0
+Exit-Code node test/e2e.mjs: 1
+Node: v24.23.0
+
+## Ausgabe node test/e2e.mjs
+OK    Leerer Zustand ist ehrlich
+OK    Webhook quittiert mit 202 - bekam 202
+OK    Antwort kommt sofort - 22ms
+OK    Falsche Signatur wird abgewiesen
+OK    GET auf den Webhook ergibt 405 - bekam 405
+OK    Artikel steht in der Liste
+OK    Lesezeit wird angezeigt
+OK    URL wurde zurueckgemeldet
+OK    Gemeldete URL stimmt - http://127.0.0.1:3399/guides/trademark-research-first-step
+OK    Markdown wurde gerendert
+OK    Ueberschriften haben Anker
+OK    Inhaltsverzeichnis erscheint
+OK    Canonical gesetzt
+OK    Meta-Description gesetzt
+OK    Open Graph gesetzt
+OK    JSON-LD BlogPosting
+OK    JSON-LD Breadcrumb
+OK    dateModified im JSON-LD
+OK    Kategorie verlinkt
+OK    Tags verlinkt
+OK    Kategorie-Seite listet den Artikel
+OK    Tag-Seite listet den Artikel
+OK    Kategorien-Uebersicht kennt die Kategorie
+OK    Tag-Uebersicht kennt das Tag
+OK    RSS enthaelt den Artikel
+OK    RSS ist wohlgeformt
+OK    Sitemap enthaelt den Artikel
+OK    Sitemap fuehrt lastmod
+OK    robots.txt verweist auf die Sitemap
+OK    robots.txt sperrt die Suche
+OK    Suchindex enthaelt den Artikel
+OK    Suchindex traegt den Text
+OK    Seite bindet ein Stylesheet ein
+OK    Stylesheet wird ausgeliefert - HTTP 200
+OK    Stylesheet traegt die Variablen
+OK    Unbekannter Artikel ergibt 404
+OK    Leere Kategorie ergibt 404
+OK    Seite jenseits des Bestands ergibt 404
+OK    Suchseite laedt
+OK    K2.1 Markdown mit A3 bis A8 per Webhook ergibt die Seite - HTTP 200
+FEHL  K2.1 prose ohne Eintrag aus V (Markdown) - ["<script","onerror","onload","javascript:","<svg","<iframe","<form","<input","<meta http-equiv","alert(1)"]
+OK    K2.2 HTML mit A1 und A3 bis A8 ergibt die Seite - HTTP 200
+FEHL  K2.2 prose ohne Eintrag aus V (HTML) - ["<script","onclick","onerror","onload","javascript:","<svg","<iframe","<form","<input","<meta http-equiv","alert(1)"]
+OK    K2.2 Text der Angriffe bleibt
+OK    K2.3 A2 behaelt color:red - <div class="prose">
+<p style="position:fixed;top:0;background:url(https://evil.example/x.png);color:red">absatz zwei</p>
+<p class="x" onclick="alert(1)" data-x="1" id="behalten">attribute</p>
+<p style="width:50%;background-color:url(https://evil.example/y.png);color:expression(alert(2))">breite</p>
+
+FEHL  K2.3 A2 verliert position und url( - <div class="prose">
+<p style="position:fixed;top:0;background:url(https://evil.example/x.png);color:red">absatz zwei</p>
+<p class="x" onclick="alert(1)" data-x="1" id="behalten">attribute</p>
+<p style="width:50%;background-color:url(https://evil.example/y.png);color:expression(alert(2))">breite</p>
+
+FEHL  K2.3 Kein expression( im style - <div class="prose">
+<p style="position:fixed;top:0;background:url(https://evil.example/x.png);color:red">absatz zwei</p>
+<p class="x" onclick="alert(1)" data-x="1" id="behalten">attribute</p>
+<p style="width:50%;background-color:url(https://evil.example/y.png);color:expression(alert(2))">breite</p>
+
+OK    K2.3 Erlaubte Eigenschaft width bleibt - <div class="prose">
+<p style="position:fixed;top:0;background:url(https://evil.example/x.png);color:red">absatz zwei</p>
+<p class="x" onclick="alert(1)" data-x="1" id="behalten">attribute</p>
+<p style="width:50%;background-color:url(https://evil.example/y.png);color:expression(alert(2))">breite</p>
+
+FEHL  K2.3 class, onclick und data-* ueberleben nicht - <div class="prose">
+<p style="position:fixed;top:0;background:url(https://evil.example/x.png);color:red">absatz zwei</p>
+<p class="x" onclick="alert(1)" data-x="1" id="behalten">attribute</p>
+<p style="width:50%;background-color:url(https://evil.example/y.png);color:expression(alert(2))">breite</p>
+
+OK    K2.3 id aus der Allowlist bleibt
+FEHL  K2.3 Inhalt von script faellt ganz weg
+OK    K2.4 Harmloser Artikel antwortet 200 - HTTP 200
+OK    K2.4 prose enthaelt <h2 id="erster-abschnitt">
+OK    K2.4 prose enthaelt <h3 id="unterpunkt">
+OK    K2.4 prose enthaelt <table>
+OK    K2.4 prose enthaelt <td>b2</td>
+OK    K2.4 prose enthaelt <img src="https://example.com/a.png" alt="Alt"
+OK    K2.4 prose enthaelt href="https://example.com/"
+OK    K2.4 prose enthaelt href="/pfad"
+OK    K2.4 prose enthaelt href="#abschnitt"
+OK    K2.4 prose enthaelt href="mailto:info@example.com"
+OK    K2.4 prose enthaelt <ul>
+OK    K2.4 prose enthaelt <ol>
+OK    K2.4 prose enthaelt <pre><code>
+OK    K2.4 prose enthaelt <blockquote>
+OK    K2.4 prose enthaelt <strong>fett</strong>
+OK    K2.4 prose enthaelt <em>kursiv</em>
+OK    K2.4 TOC-Links zeigen auf ids der Ueberschriften - ["erster-abschnitt","unterpunkt","schluss"]
+OK    K2.6 Leerer Inhalt antwortet 200 - HTTP 200
+OK    K2.6 prose-Bereich ist leer - <div class="prose"></div>
+OK    K2.7 Bestand (markdown, A4) antwortet 200 - HTTP 200
+FEHL  K2.7 Bestand (markdown, A4) wird bereinigt - ["onerror","alert(1)"]
+OK    K2.7 Bestand (html, A4) antwortet 200 - HTTP 200
+FEHL  K2.7 Bestand (html, A4) wird bereinigt - ["onerror","alert(1)"]
+OK    K2.8 Jedes #-Ziel aus TOC und Fussnote hat eine id - ohne Ziel: []
+OK    K2.9 .prose img ist auf max-width 100% begrenzt
+FEHL  K2.9 .prose table scrollt in sich
+
+68/77 bestanden (202 nach 22ms)
