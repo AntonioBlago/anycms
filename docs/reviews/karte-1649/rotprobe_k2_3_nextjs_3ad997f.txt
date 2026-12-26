@@ -1,0 +1,134 @@
+Rotprobe e2e Next.js (Karte 1649), lokaler Lauf nach F3 B
+Commit: 3ad997f496aeedcfa9d30776c64a2ca8d961a65f
+Datum: 2026-12-26T14:36Z
+Node: v24.23.0
+Befehl: cd apps/nextjs && npm run build && node test/e2e.mjs
+Exit: 1
+
+OK    Leerer Zustand ist ehrlich
+OK    Webhook quittiert mit 202 - bekam 202
+OK    Antwort kommt sofort - 23ms
+OK    Falsche Signatur wird abgewiesen
+OK    GET auf den Webhook ergibt 405 - bekam 405
+OK    Artikel steht in der Liste
+OK    Lesezeit wird angezeigt
+OK    URL wurde zurueckgemeldet
+OK    Gemeldete URL stimmt - http://127.0.0.1:3399/guides/trademark-research-first-step
+OK    Markdown wurde gerendert
+OK    Ueberschriften haben Anker
+OK    Inhaltsverzeichnis erscheint
+OK    Canonical gesetzt
+OK    Meta-Description gesetzt
+OK    Open Graph gesetzt
+OK    JSON-LD BlogPosting
+OK    JSON-LD Breadcrumb
+OK    dateModified im JSON-LD
+OK    Kategorie verlinkt
+OK    Tags verlinkt
+OK    Kategorie-Seite listet den Artikel
+OK    Tag-Seite listet den Artikel
+OK    Kategorien-Uebersicht kennt die Kategorie
+OK    Tag-Uebersicht kennt das Tag
+OK    RSS enthaelt den Artikel
+OK    RSS ist wohlgeformt
+OK    Sitemap enthaelt den Artikel
+OK    Sitemap fuehrt lastmod
+OK    robots.txt verweist auf die Sitemap
+OK    robots.txt sperrt die Suche
+OK    Suchindex enthaelt den Artikel
+OK    Suchindex traegt den Text
+OK    Seite bindet ein Stylesheet ein
+OK    Stylesheet wird ausgeliefert - HTTP 200
+OK    Stylesheet traegt die Variablen
+OK    Unbekannter Artikel ergibt 404
+OK    Leere Kategorie ergibt 404
+OK    Seite jenseits des Bestands ergibt 404
+OK    Suchseite laedt
+OK    K2.1 Markdown mit A3 bis A8 per Webhook ergibt die Seite - HTTP 200
+OK    K2.1 prose ohne Eintrag aus V (Markdown) - []
+OK    K2.1 prose ohne Strukturverstoss (Markdown) - []
+OK    K2.2 HTML mit A1, A3 bis A8, A10 und A12 ergibt die Seite - HTTP 200
+OK    K2.2 prose ohne Eintrag aus V (HTML) - []
+OK    K2.2 prose mit A10 und A12 ohne Strukturverstoss (HTML) - []
+OK    K2.2 Text der Angriffe bleibt
+OK    K2.3 A2 behaelt color:red - <div class="prose">
+<p style="color:red">absatz zwei</p>
+<p id="behalten">attribute</p>
+<p style="width:50%">breite</p>
+
+</div>
+OK    K2.3 A2 verliert position und url( - <div class="prose">
+<p style="color:red">absatz zwei</p>
+<p id="behalten">attribute</p>
+<p style="width:50%">breite</p>
+
+</div>
+OK    K2.3 Kein expression( im style - <div class="prose">
+<p style="color:red">absatz zwei</p>
+<p id="behalten">attribute</p>
+<p style="width:50%">breite</p>
+
+</div>
+OK    K2.3 Erlaubte Eigenschaft width bleibt - <div class="prose">
+<p style="color:red">absatz zwei</p>
+<p id="behalten">attribute</p>
+<p style="width:50%">breite</p>
+
+</div>
+OK    K2.3 class, onclick und data-* ueberleben nicht - <div class="prose">
+<p style="color:red">absatz zwei</p>
+<p id="behalten">attribute</p>
+<p style="width:50%">breite</p>
+
+</div>
+OK    K2.3 id aus der Allowlist bleibt
+OK    K2.3 Inhalt von script faellt ganz weg
+OK    K2.4 Harmloser Artikel antwortet 200 - HTTP 200
+OK    K2.4 prose enthaelt <h2 id="erster-abschnitt">
+OK    K2.4 prose enthaelt <h3 id="unterpunkt">
+OK    K2.4 prose enthaelt <table>
+OK    K2.4 prose enthaelt <td>b2</td>
+OK    K2.4 prose enthaelt <img src="https://example.com/a.png" alt="Alt"
+OK    K2.4 prose enthaelt href="https://example.com/"
+OK    K2.4 prose enthaelt href="/pfad"
+OK    K2.4 prose enthaelt href="#abschnitt"
+OK    K2.4 prose enthaelt href="mailto:info@example.com"
+OK    K2.4 prose enthaelt <ul>
+OK    K2.4 prose enthaelt <ol>
+OK    K2.4 prose enthaelt <pre><code>
+OK    K2.4 prose enthaelt <blockquote>
+OK    K2.4 prose enthaelt <strong>fett</strong>
+OK    K2.4 prose enthaelt <em>kursiv</em>
+OK    K2.4 TOC-Links zeigen auf ids der Ueberschriften - ["erster-abschnitt","unterpunkt","schluss"]
+OK    K2.6 Leerer Inhalt antwortet 200 - HTTP 200
+OK    K2.6 prose-Bereich ist leer - <div class="prose"></div>
+OK    K2.7 Bestand (markdown, A4) antwortet 200 - HTTP 200
+OK    K2.7 Bestand (markdown, A4) wird bereinigt - []
+OK    K2.7 Bestand (html, A4) antwortet 200 - HTTP 200
+OK    K2.7 Bestand (html, A4) wird bereinigt - []
+OK    K2.8 Jedes #-Ziel aus TOC und Fussnote hat eine id - ohne Ziel: []
+OK    K2.9 .prose img ist auf max-width 100% begrenzt
+OK    K2.9 .prose table scrollt in sich
+OK    1649 K2.3 Angriffsartikel per Webhook ergibt 200 - HTTP 200
+FEHL  1649 K2.3 Kein eingeschleustes Skript im Dokument
+OK    1649 K2.3 Genau ein ld+json-Block - 1
+FEHL  1649 K2.3 ld+json parst
+FEHL  1649 K2.3 headline unveraendert - undefined
+FEHL  1649 K2.3 Breadcrumb-Titel unveraendert
+FEHL  1649 K2.3 description unveraendert - undefined
+FEHL  1649 K2.3 keywords enthaelt den Angriffswert - undefined
+OK    1649 K2.6 title einfach maskiert - &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C · Test Blog
+OK    1649 K2.6 title unveraendert - &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C · Test Blog
+OK    1649 K2.6 h1 einfach maskiert - &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C
+OK    1649 K2.6 h1 unveraendert - &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C
+OK    1649 K2.6 og:title einfach maskiert - &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C
+OK    1649 K2.6 og:title unveraendert - &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C
+OK    1649 K2.6 twitter:title einfach maskiert - &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C
+OK    1649 K2.6 twitter:title unveraendert - &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C
+OK    1649 K2.6 description einfach maskiert - Beschreibung &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C
+OK    1649 K2.6 description unveraendert - Beschreibung &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; A &amp; B &gt; C
+OK    1649 K2.6 Nichts doppelt kodiert
+OK    1649 K2.6 Genau ein h1
+OK    1649 K2.6 </article> folgt nach dem Textkoerper
+
+94/100 bestanden (202 nach 23ms)

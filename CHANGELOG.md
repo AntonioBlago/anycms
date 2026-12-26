@@ -78,6 +78,17 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Astro and Next.js encode JSON-LD safely (#1649). All ld+json blocks go through `jsonLdText`, new
+  file `jsonld.ts` in both apps, so a value such as a post title can no longer end the script block;
+  search engines read the same data as before. No new dependency, no migration. With your own copy:
+  Astro, take over `src/lib/jsonld.ts` and replace `JSON.stringify(` with `jsonLdText(` in every
+  ld+json block of `SEOHead.astro`, `StructuredData.astro`, `blog/[slug].astro` and
+  `[lang]/blog/[slug].astro`; Next.js, take over `lib/jsonld.ts` and replace
+  `__html: JSON.stringify(` with `__html: jsonLdText(` in `app/[...pfad]/page.tsx`. Change your own
+  ld+json blocks the same way. Check with
+  `node --experimental-strip-types --no-warnings --test test/jsonld.test.mjs` in the app folder
+  (copy `test/jsonld.test.mjs` along).
+
 - Flask, Next.js and Astro, security fix for pulled article content
   (2026-12-13, #1645): the starters render Markdown themselves (Python-Markdown
   with `extra`, `marked`) and printed the result unchecked, so attr_list

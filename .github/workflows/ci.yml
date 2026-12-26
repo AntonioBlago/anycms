@@ -57,6 +57,10 @@ jobs:
       # high macht den Lauf rot.
       - name: Keine neue Sicherheitslücke (high)
         run: node .github/scripts/audit-gate.mjs apps/${{ matrix.app }} high
+      # Karte 1649: die Kodierung des JSON-LD, ohne Build.
+      - name: JSON-LD-Kodierung testen
+        working-directory: apps/${{ matrix.app }}
+        run: node --experimental-strip-types --no-warnings --test test/jsonld.test.mjs
       - name: App bauen
         working-directory: apps/${{ matrix.app }}
         run: npm run build
@@ -254,6 +258,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Karte 1649: JSON.stringify lässt </script> stehen. Jeder ld+json-Block
+      # geht über jsonLdText, und beide Apps haben dieselbe Kopie davon.
+      # Ausnahme: die Autorenseite gibt Literaltext aus und setzt nichts ein.
+      - name: JSON-LD nur über jsonLdText
+        run: |
+          # Kein "! git grep": unter bash -e beendet ein verneinter Befehl den Schritt nicht.
+          fehler=0
+          if git grep -nE 'application/ld\+json.*set:html=\{JSON\.stringify' -- apps/astro/src; then fehler=1; fi
+          if git grep -nE '__html: *JSON\.stringify' -- apps/nextjs/app apps/nextjs/lib; then fehler=1; fi
+          if git grep -n 'application/ld+json' -- apps/astro/src ':!apps/astro/src/pages/author/[[]author].astro' | grep -vF 'set:html={jsonLdText('; then fehler=1; fi
+          [ "$fehler" = 0 ]
+          cmp apps/astro/src/lib/jsonld.ts apps/nextjs/lib/jsonld.ts
       - name: Keine privaten Mailadressen in ausgelieferten Beispieldaten
         run: |
           ! git grep -nE '[A-Za-z0-9._%+-]+@(gmail|googlemail|outlook|hotmail|yahoo|icloud|gmx|web)\.' -- 'apps/*/public/**' 'apps/*/src/data/**'
