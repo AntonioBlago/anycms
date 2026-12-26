@@ -5028,6 +5028,316 @@ async function lauf1649(PORT) {
   }
 }
 
+/**
+ * Karte 2166: Die Trefferliste der Suche zeigt Beitragswerte nur als Text. Der
+ * Test führt das ausgelieferte Suchskript in node:vm mit diesem DOM-Ersatz aus.
+ * Text ist ein String unter den Kindern eines Elements. Jeder Schreibzugriff
+ * auf eine HTML-Senke wird gemerkt und grob geparst, damit auch so gebaute
+ * Treffer als Elemente sichtbar sind.
+ */
+const SEITE2166 = 'http://blog.example.de/blog';
+const MARK2166 = 'bg-yellow-200 dark:bg-yellow-800 px-1 rounded';
+// Harmloser Wert M mit eigenem Kennzeichen je Feld: als HTML gelesen ein Element, als Text nicht.
+const m2166 = (feld) => `"><b data-probe-${feld}="1">x</b> A & B 'c'`;
+
+class Element2166 {
+  constructor(tag, senken) {
+    Object.assign(this, { tag, senken, attrs: new Map(), kinder: [], lauscher: {}, style: {}, value: '' });
+  }
+  setAttribute(name, wert) { this.attrs.set(name.toLowerCase(), String(wert)); }
+  getAttribute(name) { return this.attrs.get(name) ?? null; }
+  hasAttribute(name) { return this.attrs.has(name); }
+  get className() { return this.attrs.get('class') ?? ''; }
+  set className(wert) { this.setAttribute('class', wert); }
+  get classList() {
+    const liste = () => this.className.split(/\s+/).filter(Boolean);
+    return {
+      contains: (k) => liste().includes(k),
+      add: (k) => { if (!liste().includes(k)) this.className = [...liste(), k].join(' '); },
+      remove: (k) => { if (liste().includes(k)) this.className = liste().filter((x) => x !== k).join(' '); },
+    };
+  }
+  get href() { const h = this.getAttribute('href'); return h === null ? '' : new URL(h, SEITE2166).href; }
+  append(...neu) { this.kinder.push(...neu.map((k) => (k instanceof Element2166 ? k : String(k)))); }
+  replaceChildren(...neu) { this.kinder = []; this.append(...neu); }
+  get textContent() { return this.kinder.map((k) => (typeof k === 'string' ? k : k.textContent)).join(''); }
+  set textContent(wert) { this.replaceChildren(wert); }
+  set innerHTML(html) { this.senken.push(String(html)); this.kinder = []; this.parse(String(html)); }
+  set outerHTML(html) { this.senken.push(String(html)); }
+  insertAdjacentHTML(_, html) { this.senken.push(String(html)); this.parse(String(html)); }
+  parse(html) {
+    const dekodiert = (s) => s.replace(/&(lt|gt|quot|#39|amp);/g, (_, n) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", amp: '&' })[n]);
+    const stapel = [this];
+    for (const [, zu, tag, rest, text] of html.matchAll(/<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|([^<]+|<)/g)) {
+      if (text !== undefined) { stapel.at(-1).append(dekodiert(text)); continue; }
+      if (zu) { if (stapel.length > 1) stapel.pop(); continue; }
+      const el = new Element2166(tag.toLowerCase(), this.senken);
+      for (const [, name, a, b, c] of rest.matchAll(/([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+        el.setAttribute(name, dekodiert(a ?? b ?? c ?? ''));
+      }
+      stapel.at(-1).append(el);
+      if (!['img', 'br', 'input'].includes(el.tag) && !rest.endsWith('/')) stapel.push(el);
+    }
+  }
+  get alle() { return this.kinder.filter((k) => typeof k !== 'string').flatMap((k) => [k, ...k.alle]); }
+  querySelectorAll(auswahl) { return this.alle.filter((el) => el.classList.contains(auswahl.slice(1))); }
+  addEventListener(typ, fn) { (this.lauscher[typ] ??= []).push(fn); }
+  feuere(typ, ereignis = {}) { for (const fn of this.lauscher[typ] ?? []) fn({ target: this, preventDefault() {}, ...ereignis }); }
+  focus() {}
+  scrollIntoView() {}
+}
+
+/** Startet das Suchskript mit `index` als Antwort von /api/search-index.json. */
+async function sucheImBrowser2166(skript, index) {
+  const senken = [];
+  const navigiert = [];
+  const wartend = [];
+  const neu = (tag) => new Element2166(tag, senken);
+  const ids = {};
+  for (const [id, klasse] of [['search-modal', 'hidden'], ['search-input', ''], ['search-results-container', 'p-4 space-y-3 hidden'],
+    ['search-loading', 'hidden'], ['search-empty', ''], ['search-no-results', 'hidden'], ['search-close', '']]) {
+    ids[id] = neu('div');
+    ids[id].className = klasse;
+  }
+  const document = Object.assign(neu('document'), { body: neu('body'), createElement: neu, getElementById: (id) => ids[id] ?? null });
+  const window = {
+    document, console, URL, location: {},
+    setTimeout: (fn) => wartend.push(fn),
+    fetch: async (pfad) => {
+      assert.equal(pfad, '/api/search-index.json', `2166: unerwarteter Abruf ${pfad}`);
+      return { ok: true, json: async () => structuredClone(index) };
+    },
+  };
+  Object.defineProperty(window.location, 'href', { get: () => SEITE2166, set: (u) => navigiert.push(u) });
+  window.window = window;
+  vm.createContext(window);
+  vm.runInContext(skript, window);
+  document.feuere('DOMContentLoaded');
+  await new Promise((fertig) => setImmediate(fertig));
+  const input = ids['search-input'];
+  const liste = ids['search-results-container'];
+  const sichtbar = (id) => !ids[id].classList.contains('hidden');
+  return {
+    ids, input, senken, navigiert, sichtbar,
+    tippe(wert) {
+      input.value = wert;
+      input.feuere('input');
+      for (const fn of wartend.splice(0)) fn();
+    },
+    // Wie im Browser: die Taste im Feld steigt zum Dokument auf.
+    taste(key) { input.feuere('keydown', { key }); document.feuere('keydown', { key }); },
+    treffer: () => liste.querySelectorAll('.search-result'),
+    markiert: () => liste.querySelectorAll('.search-result').flatMap((el, i) => (el.classList.contains('bg-surface') ? [i] : [])),
+  };
+}
+
+function selbsttest_2166_domErsatz() {
+  const senken = [];
+  const el = new Element2166('div', senken);
+  el.innerHTML = '<p>a</p>';
+  el.outerHTML = '<p>b</p>';
+  el.insertAdjacentHTML('beforeend', '<p>c</p>');
+  assert.deepEqual(senken, ['<p>a</p>', '<p>b</p>', '<p>c</p>'], 'K1.5: der DOM-Ersatz meldet nicht jede HTML-Senke');
+  assert.deepEqual(el.alle.map((k) => `${k.tag}:${k.textContent}`), ['p:a', 'p:c'], 'K1.5: der DOM-Ersatz liest HTML nicht');
+}
+
+const beitrag2166 = (nr, mehr = {}) => ({
+  slug: `b${nr}`, title: `Beitrag ${nr}`, description: `Beschreibung ${nr}`, category: 'Technik', tags: ['eins'],
+  author: 'admin', content: '', featured: false, url: `/blog/b${nr}`, ...mehr,
+});
+
+const teile2166 = (el) => ({
+  titel: el.alle.find((k) => k.tag === 'h3'),
+  beschreibung: el.alle.find((k) => k.tag === 'p'),
+  kategorie: el.alle.find((k) => k.tag === 'span' && k.classList.contains('bg-border')),
+  tags: el.alle.find((k) => k.classList.contains('flex-wrap'))?.alle ?? [],
+  bild: el.alle.find((k) => k.tag === 'img'),
+});
+
+async function test_2166_k1_1_trefferNurText({ skript, index }) {
+  const lauf = await sucheImBrowser2166(skript, index);
+  lauf.tippe('Trefferprobe');
+  const [wert, zwilling] = ['probe-wert', 'probe-zwilling'].map((slug) => lauf.treffer().find((el) => el.getAttribute('href') === `/blog/${slug}`));
+  assert.ok(wert && zwilling, 'K1.1: Treffer für Beitrag oder Zwilling fehlt');
+  const inSenke = ['title', 'description', 'category', 'tags', 'heroimage'].filter((f) => lauf.senken.some((s) => s.includes(`data-probe-${f}`)));
+  assert.deepEqual(inSenke, [], `K1.1 (a): Felder in einer HTML-Senke: ${inSenke.join(', ')}`);
+  const geruest = (k) => `${k.tag}[${[...k.attrs.keys()]}](${k.kinder.filter((x) => typeof x !== 'string').map(geruest).join(' ')})`;
+  assert.equal(geruest(wert), geruest(zwilling), 'K1.1 (b): Elemente oder Attribute weichen vom Zwilling ab');
+  const soll = index.find((p) => p.slug === 'probe-wert');
+  const ist = teile2166(wert);
+  assert.equal(ist.titel.textContent, soll.title, 'K1.1 (c) Feld title');
+  assert.equal(ist.beschreibung.textContent, soll.description, 'K1.1 (c) Feld description');
+  assert.equal(ist.kategorie.textContent, soll.category, 'K1.1 (c) Feld category');
+  assert.deepEqual(ist.tags.map((t) => t.textContent), soll.tags.map((t) => `#${t}`), 'K1.1 (c) Feld tags');
+  assert.equal(ist.bild.getAttribute('src'), soll.heroImage, 'K1.1 (c) Feld heroImage');
+  assert.equal(ist.bild.getAttribute('alt'), `${soll.title} - ${soll.category} tutorial and guide`, 'K1.1 (c) Alternativtext');
+}
+
+async function test_2166_k1_2_hervorhebung({ skript }) {
+  const M = m2166('suche');
+  const post = beitrag2166(1, {
+    title: `Astro und ASTRO: A & B (x) .* $& ${M}`, description: 'Lampe, astro (y) .* $& <z>', content: 'amp nurimtext',
+  });
+  const lauf = await sucheImBrowser2166(skript, [post]);
+  for (const begriff of ['astro', 'amp', '&', '<', '(', '.*', '$&', M, 'nurimtext']) {
+    lauf.tippe(begriff);
+    assert.equal(lauf.treffer().length, 1, `K1.2: kein Treffer für ${begriff}`);
+    const ist = teile2166(lauf.treffer()[0]);
+    for (const [feld, el, roh] of [['title', ist.titel, post.title], ['description', ist.beschreibung, post.description]]) {
+      const klein = roh.toLowerCase();
+      const anzahl = klein.split(begriff.toLowerCase()).length - 1;
+      assert.equal(el.textContent, roh, `K1.2 ${feld}, Begriff ${begriff}: Text verändert`);
+      assert.deepEqual(el.alle.map((k) => [k.tag, k.className, k.textContent.toLowerCase()]),
+        Array.from({ length: anzahl }, () => ['mark', MARK2166, begriff.toLowerCase()]),
+        `K1.2 ${feld}, Begriff ${begriff}: Hervorhebung`);
+    }
+  }
+}
+
+async function test_2166_k1_3_adressen({ skript, index }) {
+  const faelle = [
+    ['/blog/relativ', true], ['http://bilder.example.de/a', true], ['https://bilder.example.de/a', true],
+    ['probe:x', false], [' Probe:x', false], ['http://[', false],
+  ];
+  const posts = [...faelle.map(([adresse], i) => ({ ...index[0], title: `Adresse ${i}`, featured: false, url: adresse, heroImage: adresse })),
+    { ...index[0], title: 'Adresse ohne Bild', featured: false, url: '/blog/ohne-bild', heroImage: '' }];
+  const lauf = await sucheImBrowser2166(skript, posts);
+  lauf.tippe('Adresse');
+  assert.equal(lauf.treffer().length, posts.length, 'K1.3: Trefferliste unvollständig');
+  const fehler = [];
+  faelle.forEach(([adresse, erlaubt], i) => {
+    const el = lauf.treffer()[i];
+    const { titel, bild } = teile2166(el);
+    const rahmen = el.alle.some((k) => k.classList.contains('w-16'));
+    if (titel.textContent !== `Adresse ${i}`) fehler.push(`Titel fehlt bei ${adresse}`);
+    if (el.getAttribute('href') !== (erlaubt ? adresse : null)) fehler.push(`Feld url (href) bei "${adresse}": ${el.getAttribute('href')}`);
+    if ((bild?.getAttribute('src') ?? null) !== (erlaubt ? adresse : null) || rahmen !== erlaubt) {
+      fehler.push(`Feld heroImage (src) bei "${adresse}": ${bild?.getAttribute('src')}, Rahmen ${rahmen}`);
+    }
+  });
+  assert.deepEqual(fehler, [], `K1.3: ${fehler.join('; ')}`);
+  assert.equal(teile2166(lauf.treffer().at(-1)).bild, undefined, 'K1.3: leeres heroImage ergibt ein Bild');
+  for (let i = 0; i < faelle.length; i += 1) {
+    const [adresse, erlaubt] = faelle[i];
+    lauf.navigiert.length = 0;
+    lauf.taste('ArrowDown');
+    assert.deepEqual(lauf.markiert(), [i], `K1.3: Auswahl ${i}`);
+    lauf.taste('Enter');
+    assert.deepEqual(lauf.navigiert, erlaubt ? [new URL(adresse, SEITE2166).href] : [], `K1.3 Enter bei "${adresse}"`);
+  }
+}
+
+async function test_2166_k1_4_bedienung({ skript }) {
+  const posts = [
+    beitrag2166(0, { featured: true, heroImage: '/data/images/a.png', tags: ['eins', 'zwei', 'drei', 'vier'] }),
+    ...Array.from({ length: 11 }, (_, i) => beitrag2166(i + 1)),
+  ];
+  const lauf = await sucheImBrowser2166(skript, posts);
+  const liste = 'search-results-container';
+  const html = (k) => (typeof k === 'string' ? (k.trim() ? k : '')
+    : `<${k.tag}${[...k.attrs].map(([n, v]) => ` ${n}="${v}"`).join('')}>${k.kinder.map(html).join('')}${k.tag === 'img' ? '' : `</${k.tag}>`}`);
+  const a = (nr, rumpf) => `<a href="/blog/b${nr}" class="search-result block p-4 rounded-lg hover:bg-surface transition-colors " data-index="${nr}"><div class="flex gap-4">${rumpf}</div></a>`;
+  const rumpf = (nr, abzeichen, tags) => '<div class="flex-1 min-w-0"><div class="flex items-center gap-2 mb-1">'
+    + `<span class="text-xs px-2 py-1 bg-border rounded-full">Technik</span>${abzeichen}</div>`
+    + `<h3 class="font-medium text-sm mb-1 line-clamp-1"><mark class="${MARK2166}">Beitrag</mark> ${nr}</h3>`
+    + `<p class="text-xs text-text-muted line-clamp-2 mb-2">Beschreibung ${nr}</p>`
+    + `<div class="flex flex-wrap gap-1">${tags.map((t) => `<span class="text-xs text-text-muted">#${t}</span>`).join('')}</div></div>`;
+
+  lauf.tippe('Beitrag');
+  assert.equal(lauf.treffer().length, 10, 'K1.4: nicht genau zehn Treffer');
+  assert.ok(lauf.sichtbar(liste), 'K1.4: Trefferliste verborgen');
+  assert.equal(html(lauf.treffer()[0]), a(0,
+    '<div class="w-16 h-16 rounded-lg overflow-hidden flex-shrink-0"><img src="/data/images/a.png" alt="Beitrag 0 - Technik tutorial and guide" class="w-full h-full object-cover" loading="lazy"></div>'
+    + rumpf(0, '<span class="text-xs px-2 py-1 bg-blue-500 text-white rounded-full">Featured</span>', ['eins', 'zwei', 'drei'])),
+  'K1.4: Treffer mit Bild');
+  assert.equal(html(lauf.treffer()[1]), a(1, rumpf(1, '', ['eins'])), 'K1.4: Treffer ohne Bild');
+
+  lauf.taste('Enter');
+  assert.deepEqual(lauf.navigiert, [], 'K1.4: Enter ohne Auswahl navigiert');
+  lauf.taste('ArrowUp');
+  assert.deepEqual(lauf.markiert(), [9], 'K1.4: Pfeil auf springt ans Ende');
+  lauf.taste('ArrowDown');
+  assert.deepEqual(lauf.markiert(), [0], 'K1.4: Pfeil ab springt an den Anfang');
+  lauf.taste('ArrowDown');
+  assert.deepEqual(lauf.markiert(), [1], 'K1.4: Pfeil ab');
+  lauf.taste('Enter');
+  assert.deepEqual(lauf.navigiert, ['http://blog.example.de/blog/b1'], 'K1.4: Enter öffnet den markierten Treffer');
+
+  lauf.tippe('gibtesnicht');
+  assert.ok(lauf.sichtbar('search-no-results') && !lauf.sichtbar(liste), 'K1.4: Hinweis ohne Treffer');
+  lauf.tippe('');
+  assert.ok(lauf.sichtbar('search-empty') && !lauf.sichtbar(liste) && !lauf.sichtbar('search-no-results'), 'K1.4: leerer Zustand');
+
+  lauf.tippe('Beitrag');
+  lauf.tippe('Beitrag');
+  assert.equal(lauf.treffer().length, 10, 'K1.4: zweite Suche hängt an');
+  lauf.ids['search-modal'].className = 'flex';
+  lauf.taste('Escape');
+  assert.ok(!lauf.sichtbar('search-modal') && !lauf.ids['search-modal'].classList.contains('flex'), 'K1.4: Esc schließt nicht');
+  assert.equal(lauf.input.value, '', 'K1.4: Esc leert das Feld nicht');
+  assert.ok(lauf.sichtbar('search-empty') && !lauf.sichtbar(liste), 'K1.4: Esc ohne leeren Zustand');
+
+  // Gewollte Abweichung: eine neue Trefferliste beginnt ohne markierten Treffer.
+  lauf.tippe('Beitrag');
+  assert.ok(lauf.treffer().length >= 2, 'K1.4: weniger als zwei Treffer vor dem Weitertippen');
+  lauf.taste('ArrowDown');
+  lauf.taste('ArrowDown');
+  lauf.tippe('Beitrag 1');
+  assert.ok(lauf.treffer().length >= 2, 'K1.4: weniger als zwei Treffer nach dem Weitertippen');
+  assert.deepEqual(lauf.markiert(), [], 'K1.4: neue Trefferliste mit markiertem Treffer');
+  lauf.taste('ArrowDown');
+  assert.deepEqual(lauf.markiert(), [0], 'K1.4: nach Pfeil ab nicht genau ein Treffer markiert');
+}
+
+/** Karte 2166: eigener Lauf; Beitrag mit M in jedem Feld und harmloser Zwilling. */
+async function lauf2166(PORT, pruefungen = [test_2166_k1_1_trefferNurText, test_2166_k1_2_hervorhebung,
+  test_2166_k1_3_adressen, test_2166_k1_4_bedienung]) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  let postsDir;
+  let server;
+  selbsttest_2166_domErsatz();
+  try {
+    postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-2166-'));
+    await mkdir(path.join(postsDir, 'de'));
+    for (const [slug, wert, bild] of [
+      ['probe-wert', m2166, `/data/images/probe.png${m2166('heroimage')}`],
+      ['probe-zwilling', (feld) => `harmlos ${feld}`, '/data/images/probe.png'],
+    ]) {
+      const datei = ['---', `title: ${JSON.stringify(`Trefferprobe ${wert('title')}`)}`,
+        `description: ${JSON.stringify(`Trefferprobe ${wert('description')}`)}`, 'publishDate: 2020-01-01T00:00:00.000Z',
+        'author: "admin"', `category: ${JSON.stringify(wert('category'))}`, `tags: ${JSON.stringify([wert('tags')])}`,
+        `heroImage: ${JSON.stringify(bild)}`, 'draft: false', '---', '', 'Text.', ''].join('\n');
+      await writeFile(path.join(postsDir, `${slug}.mdx`), datei);
+      await writeFile(path.join(postsDir, 'de', `${slug}.mdx`), datei);
+    }
+    server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir, ARTICLE_STORE: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stderr.on('data', (d) => process.stderr.write(`[astro 2166] ${d}`));
+    assert.ok(await warteAuf(`${SITE}/health`), 'Astro-Server (lauf2166) ist nicht hochgekommen');
+
+    // K1.5: ohne ausgeliefertes Suchskript oder ohne Treffer besteht der Lauf nicht.
+    let skript;
+    for (const s of skriptElemente(await (await fetch(`${SITE}/blog`)).text())) {
+      const src = s.attribute.match(/\ssrc="([^"]+)"/)?.[1];
+      const code = src ? await (await fetch(new URL(src, SITE))).text() : s.code;
+      if (code.includes('search-results-container')) skript = code;
+    }
+    assert.ok(skript, 'K1.5: /blog liefert kein Suchskript aus');
+    const index = await (await fetch(`${SITE}/api/search-index.json`)).json();
+    const probe = await sucheImBrowser2166(skript, index);
+    probe.tippe('Trefferprobe');
+    assert.equal(probe.treffer().length, 2, 'K1.5: eine Suche, die treffen muss, hat nicht zwei Treffer');
+
+    for (const pruefung of pruefungen) await pruefung({ skript, index });
+    console.log('E2E Lauf 2166 bestanden: Trefferliste der Suche aus Textknoten, Hervorhebung wörtlich, nur Web-Adressen, Bedienung und Struktur wie bisher');
+  } finally {
+    server?.kill();
+    if (postsDir) await rm(postsDir, { recursive: true, force: true });
+  }
+}
+
 // Ohne VISIBLY_PUBLISH_DIRECTLY: Default ist direkt veröffentlichen.
 await lauf('files', 4399);
 await lauf('github', 4397, 'true');
@@ -5040,4 +5350,5 @@ await lauf1496(4385);
 await hinterProxy(4389);
 await lauf1645(4383);
 await lauf1649(4381);
+await lauf2166(4379);
 await buildWarnung();

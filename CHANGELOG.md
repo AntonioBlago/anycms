@@ -78,6 +78,13 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Astro, security update (#2166): the search builds its result list from text
+  nodes and only takes over web addresses. Looks and operation stay the same,
+  except that a new result list now starts without a marked result. No new
+  dependency, no migration. With an unchanged copy a new build and deploy is
+  enough. With your own copy, take over
+  `apps/astro/src/components/search/SearchModal.astro`.
+
 - Astro, security update (#2167): `domutils` under `css-select` is raised from
   3.2.2 to 4.1.2 through an npm override (GHSA-42h4-gpjh-8xhf,
   GHSA-67qx-9g9r-35qr). The starter needs no change in code. domutils 4 no
