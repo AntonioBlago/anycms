@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 
+import { jsonLdText } from '../../lib/jsonld';
 import {
   formatDate,
   getPost,
@@ -96,7 +97,7 @@ export default async function Artikelseite({
     <article>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: jsonLdText(jsonLd) }}
       />
 
       <header className="post-header">
