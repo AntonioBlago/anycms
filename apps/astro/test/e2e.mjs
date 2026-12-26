@@ -4891,6 +4891,127 @@ async function lauf1645(PORT) {
 }
 
 
+/**
+ * Karte 1649 (K1.4, K1.9, K1.10): Angriffswerte in Titel, Beschreibung, Tags und
+ * Body dürfen in keinem JSON-LD-Block ein zusätzliches Skript-Element öffnen.
+ */
+const P1649 = '</script><script>alert(1)</script>';
+const Q1649 = 'A & B > C';
+
+function werte1649(p) {
+  return {
+    titel: `${p} ${Q1649}`,
+    beschreibung: `Beschreibung ${p} ${Q1649}`,
+    tag: p,
+    frage: `Frage ${p}?`,
+    antwort: `Antwort ${p} Ende`,
+    produkt: p,
+    ueberschrift: `Abschnitt ${p}`,
+  };
+}
+
+async function mdx1649(postsDir, slug, w) {
+  const datei = ['---', `title: ${JSON.stringify(w.titel)}`, `description: ${JSON.stringify(w.beschreibung)}`,
+    'publishDate: 2020-01-01T00:00:00.000Z', 'author: "admin"', 'category: "Sicherheit"',
+    `tags: ${JSON.stringify([w.tag])}`, 'draft: false', '---', '',
+    '## FAQ', '', `**${w.frage}**`, '', w.antwort, '',
+    `| Kriterium | ${w.produkt} |`, '|---|---|', '| Overall Quality Score | 8/10 |', '',
+    `## ${w.ueberschrift}`, '', 'Text eins.', '', '## Zweiter Abschnitt', '', 'Text zwei.', ''].join('\n');
+  await writeFile(path.join(postsDir, `${slug}.mdx`), datei);
+  await writeFile(path.join(postsDir, 'de', `${slug}.mdx`), datei);
+}
+
+const dekodiert1649 = (s) => s.replace(/&(lt|gt|quot|#34|#39|#x27|amp);/g,
+  (_, n) => ({ lt: '<', gt: '>', quot: '"', '#34': '"', '#39': "'", '#x27': "'", amp: '&' })[n]);
+
+const anzahl1649 = (html, re) => (html.match(re) ?? []).length;
+
+/** Sichtbare Werte und Vorschau: genau einfach maskiert (K1.9, K2.6). */
+function pruefeMaskierung1649(seite, w, pfad) {
+  const meta = (name) => seite.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`))?.[1];
+  for (const [name, roh, soll] of [
+    ['title', seite.match(/<title>([\s\S]*?)<\/title>/)?.[1], w.titel],
+    ['h1', seite.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1], w.titel],
+    ['og:title', meta('og:title'), w.titel],
+    ['twitter:title', meta('twitter:title'), w.titel],
+    ['description', meta('description'), w.beschreibung],
+    ['og:description', meta('og:description'), w.beschreibung],
+  ]) {
+    assert.ok(roh !== undefined, `k1.9: ${pfad} ohne ${name}`);
+    assert.ok(roh.includes('&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;') && roh.includes('A &amp; B &gt; C'),
+      `k1.9: ${pfad} ${name} nicht einfach maskiert: ${roh}`);
+    // title und og:title tragen dahinter den Namen der Seite.
+    assert.ok(dekodiert1649(roh).trim().startsWith(soll), `k1.9: ${pfad} ${name} verändert: ${roh}`);
+  }
+  assert.doesNotMatch(seite, /&amp;(lt|gt|amp);/, `k1.9: ${pfad} doppelt kodiert`);
+}
+
+async function test_1649_k1_4_jsonLdAngriff(SITE) {
+  const w = werte1649(P1649);
+  for (const praefix of ['', '/de']) {
+    const pfad = `${praefix}/blog/jsonld-angriff`;
+    const antwort = await fetch(`${SITE}${pfad}`);
+    assert.equal(antwort.status, 200, `k1.4a: ${pfad} ergab ${antwort.status}`);
+    const seite = await antwort.text();
+    const zwilling = await (await fetch(`${SITE}${praefix}/blog/jsonld-zwilling`)).text();
+
+    pruefeMaskierung1649(seite, w, pfad);
+    assert.equal(anzahl1649(seite, /<h1\b/g), 1, `k1.10: ${pfad} hat nicht genau ein h1`);
+    for (const re of [/<h1\b/g, /<h2\b/g, /<table\b/g]) {
+      assert.equal(anzahl1649(seite, re), anzahl1649(zwilling, re), `k1.10: ${pfad} ${re} weicht vom Zwilling ab`);
+    }
+    const ab = (nadel, von) => {
+      const i = seite.indexOf(nadel, von);
+      assert.ok(i > von, `k1.10: ${pfad} ohne ${nadel} an der erwarteten Stelle`);
+      return i;
+    };
+    ab('</html>', ab('</article>', ab('Text zwei.', ab('<div class="prose-custom"', ab('<h1', 0)))));
+
+    assert.doesNotMatch(seite, /<script\b[^>]*>\s*alert\(1\)/i, `k1.4b: ${pfad} enthält ein eingeschleustes Skript`);
+    assert.equal(anzahl1649(seite, /<script\b/gi), anzahl1649(zwilling, /<script\b/gi), `k1.4c: ${pfad} Zahl der script-Tags`);
+
+    const bloecke = [...seite.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)]
+      .map((m) => JSON.parse(m[1]));
+    const vom = (typ) => bloecke.filter((b) => b['@type'] === typ);
+    const artikel = vom('BlogPosting');
+    assert.ok(artikel.length > 0, `k1.4e: ${pfad} ohne BlogPosting`);
+    for (const a of artikel) {
+      assert.equal(a.headline, w.titel, `k1.4e: ${pfad} headline`);
+      assert.equal(a.description, w.beschreibung, `k1.4e: ${pfad} description`);
+    }
+    assert.ok(artikel.some((a) => a.keywords?.includes(P1649)), `k1.4e: ${pfad} keywords ohne P`);
+    assert.equal(vom('BreadcrumbList')[0]?.itemListElement[2].name, w.titel, `k1.4e: ${pfad} Breadcrumb`);
+    assert.ok(vom('FAQPage').some((f) => f.mainEntity[0].name === w.frage
+      && f.mainEntity[0].acceptedAnswer.text === w.antwort), `k1.4e: ${pfad} FAQPage aus SEOHead`);
+    assert.equal(vom('Review')[0]?.itemReviewed.name, P1649, `k1.4e: ${pfad} Review`);
+    assert.ok(vom('HowTo')[0]?.step.some((s) => s.name === w.ueberschrift), `k1.4e: ${pfad} HowTo`);
+  }
+}
+
+/** Karte 1649: eigener Lauf mit Angriffsbeitrag und harmlosem Zwilling. */
+async function lauf1649(PORT) {
+  const SITE = `http://127.0.0.1:${PORT}`;
+  let postsDir;
+  let server;
+  try {
+    postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-1649-'));
+    await mkdir(path.join(postsDir, 'de'));
+    await mdx1649(postsDir, 'jsonld-angriff', werte1649(P1649));
+    await mdx1649(postsDir, 'jsonld-zwilling', werte1649('harmlos'));
+    server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir, ARTICLE_STORE: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stderr.on('data', (d) => process.stderr.write(`[astro 1649] ${d}`));
+    assert.ok(await warteAuf(`${SITE}/health`), 'Astro-Server (lauf1649) ist nicht hochgekommen');
+    await test_1649_k1_4_jsonLdAngriff(SITE);
+    console.log('E2E Lauf 1649 bestanden: Angriffswerte auf /blog und /de/blog ohne zusätzliches Skript, JSON-LD parst mit unveränderten Werten, Titel und Vorschau einfach maskiert');
+  } finally {
+    server?.kill();
+    if (postsDir) await rm(postsDir, { recursive: true, force: true });
+  }
+}
+
 // Ohne VISIBLY_PUBLISH_DIRECTLY: Default ist direkt veröffentlichen.
 await lauf('files', 4399);
 await lauf('github', 4397, 'true');
@@ -4902,4 +5023,5 @@ await seitenLauf1495(4387);
 await lauf1496(4385);
 await hinterProxy(4389);
 await lauf1645(4383);
+await lauf1649(4381);
 await buildWarnung();
