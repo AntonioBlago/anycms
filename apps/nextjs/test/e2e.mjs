@@ -267,6 +267,48 @@ async function test_1645_k2_9_mobilOhneUeberlauf(startseite) {
     hat('.prose table', 'display: block', 'overflow-x: auto', 'max-width: 100%'));
 }
 
+// ── Karte 1649: Angriffswerte im JSON-LD (K2.3, K2.6) ──────────────────────
+const P1649 = '</script><script>alert(1)</script>';
+const TITEL_1649 = `${P1649} A & B > C`;
+const BESCHREIBUNG_1649 = `Beschreibung ${P1649} A & B > C`;
+
+async function test_1649_k2_3_jsonLdAngriff() {
+  ARTIKEL_1645[1649] = {
+    ...artikel1645(1649, 'jsonld-angriff', 'markdown', '## Abschnitt\n\nTextkoerper eins.'),
+    title: TITEL_1649, meta_description: BESCHREIBUNG_1649, keywords: [P1649],
+  };
+  const { status, seite } = await liefere1645(1649);
+  pruefe('1649 K2.3 Angriffsartikel per Webhook ergibt 200', status === 200, `HTTP ${status}`);
+  pruefe('1649 K2.3 Kein eingeschleustes Skript im Dokument', !/<script\b[^>]*>\s*alert\(1\)/i.test(seite));
+  const bloecke = [...seite.matchAll(/<script\b[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)];
+  pruefe('1649 K2.3 Genau ein ld+json-Block', bloecke.length === 1, `${bloecke.length}`);
+  let ld = null;
+  try { ld = JSON.parse(bloecke[0]?.[1]); } catch { /* bleibt null */ }
+  pruefe('1649 K2.3 ld+json parst', ld !== null);
+  const [beitrag, krumen] = ld?.['@graph'] ?? [];
+  pruefe('1649 K2.3 headline unveraendert', beitrag?.headline === TITEL_1649, String(beitrag?.headline));
+  pruefe('1649 K2.3 Breadcrumb-Titel unveraendert', krumen?.itemListElement?.[2]?.name === TITEL_1649);
+  pruefe('1649 K2.3 description unveraendert', beitrag?.description === BESCHREIBUNG_1649, String(beitrag?.description));
+  pruefe('1649 K2.3 keywords enthaelt den Angriffswert', Boolean(beitrag?.keywords?.includes(P1649)), String(beitrag?.keywords));
+
+  const meta = (name) => seite.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`))?.[1];
+  for (const [name, roh, soll] of [
+    ['title', seite.match(/<title>([\s\S]*?)<\/title>/)?.[1], TITEL_1649],
+    ['h1', seite.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1], TITEL_1649],
+    ['og:title', meta('og:title'), TITEL_1649],
+    ['twitter:title', meta('twitter:title'), TITEL_1649],
+    ['description', meta('description'), BESCHREIBUNG_1649],
+  ]) {
+    pruefe(`1649 K2.6 ${name} einfach maskiert`, Boolean(roh?.includes('&lt;/script&gt;') && roh.includes('A &amp; B &gt; C')), String(roh));
+    // Der Titel kann dahinter den Namen der Seite tragen.
+    pruefe(`1649 K2.6 ${name} unveraendert`, entitaeten(roh ?? '').startsWith(soll), String(roh));
+  }
+  pruefe('1649 K2.6 Nichts doppelt kodiert', !/&amp;(lt|gt|amp);/.test(seite));
+  pruefe('1649 K2.6 Genau ein h1', (seite.match(/<h1\b/g) ?? []).length === 1);
+  const text = seite.indexOf('Textkoerper eins.', seite.indexOf('<div class="prose">'));
+  pruefe('1649 K2.6 </article> folgt nach dem Textkoerper', text > 0 && seite.indexOf('</article>', text) > text);
+}
+
 const bestaetigt = [];
 const befunde = [];
 let contentDir;
@@ -455,6 +497,7 @@ try {
   await test_1645_k2_7_bestand();
   await test_1645_k2_8_sprungziele();
   await test_1645_k2_9_mobilOhneUeberlauf(start);
+  await test_1649_k2_3_jsonLdAngriff();
 
   console.log(befunde.join('\n'));
   const fehler = befunde.filter((b) => b.startsWith('FEHL'));
