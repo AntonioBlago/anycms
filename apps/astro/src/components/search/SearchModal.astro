@@ -238,38 +238,70 @@ class BlogSearch {
       return;
     }
 
-    this.resultsContainer.classList.remove('hidden');
-    this.resultsContainer.innerHTML = results.map((post, index) => `
-      <a href="${post.url}" class="search-result block p-4 rounded-lg hover:bg-surface transition-colors ${index === this.selectedIndex ? 'bg-surface' : ''}" data-index="${index}">
-        <div class="flex gap-4">
-          ${post.heroImage ? `
-            <div class="w-16 h-16 rounded-lg overflow-hidden flex-shrink-0">
-              <img src="${post.heroImage}" alt="${post.title} - ${post.category} tutorial and guide" class="w-full h-full object-cover" loading="lazy" />
-            </div>
-          ` : ''}
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2 mb-1">
-              <span class="text-xs px-2 py-1 bg-border rounded-full">${post.category}</span>
-              ${post.featured ? '<span class="text-xs px-2 py-1 bg-blue-500 text-white rounded-full">Featured</span>' : ''}
-            </div>
-            <h3 class="font-medium text-sm mb-1 line-clamp-1">${this.highlightQuery(post.title, this.currentQuery)}</h3>
-            <p class="text-xs text-text-muted line-clamp-2 mb-2">${this.highlightQuery(post.description, this.currentQuery)}</p>
-            <div class="flex flex-wrap gap-1">
-              ${post.tags.slice(0, 3).map((tag: string) => `<span class="text-xs text-text-muted">#${tag}</span>`).join(' ')}
-            </div>
-          </div>
-        </div>
-      </a>
-    `).join('');
-
+    // Vor dem Zeichnen: eine neue Trefferliste beginnt ohne markierten Treffer.
     this.selectedIndex = -1;
+    this.resultsContainer.classList.remove('hidden');
+    this.resultsContainer.replaceChildren(...results.map((post, index) => this.renderResult(post, index)));
   }
 
-  highlightQuery(text: string, query: string): string {
-    if (!query.trim()) return text;
-    
+  // Beitragswerte kommen nur als Textknoten oder als Attributwert ins DOM.
+  renderResult(post: any, index: number): HTMLElement {
+    const link = document.createElement('a');
+    if (this.isWebAddress(post.url)) link.setAttribute('href', post.url);
+    // Das Leerzeichen am Ende hält das HTML gleich dem bisherigen.
+    link.className = 'search-result block p-4 rounded-lg hover:bg-surface transition-colors ';
+    link.setAttribute('data-index', String(index));
+
+    const row = this.element('div', 'flex gap-4');
+    if (post.heroImage && this.isWebAddress(post.heroImage)) {
+      const image = document.createElement('img');
+      image.setAttribute('src', post.heroImage);
+      image.setAttribute('alt', `${post.title} - ${post.category} tutorial and guide`);
+      image.className = 'w-full h-full object-cover';
+      image.setAttribute('loading', 'lazy');
+      row.append(this.element('div', 'w-16 h-16 rounded-lg overflow-hidden flex-shrink-0', image));
+    }
+
+    const badges = this.element('div', 'flex items-center gap-2 mb-1',
+      this.element('span', 'text-xs px-2 py-1 bg-border rounded-full', post.category));
+    if (post.featured) {
+      badges.append(this.element('span', 'text-xs px-2 py-1 bg-blue-500 text-white rounded-full', 'Featured'));
+    }
+
+    row.append(this.element('div', 'flex-1 min-w-0',
+      badges,
+      this.element('h3', 'font-medium text-sm mb-1 line-clamp-1', ...this.highlightQuery(post.title, this.currentQuery)),
+      this.element('p', 'text-xs text-text-muted line-clamp-2 mb-2', ...this.highlightQuery(post.description, this.currentQuery)),
+      this.element('div', 'flex flex-wrap gap-1',
+        ...post.tags.slice(0, 3).map((tag: string) => this.element('span', 'text-xs text-text-muted', `#${tag}`))),
+    ));
+    link.append(row);
+    return link;
+  }
+
+  element(tag: string, className: string, ...children: (Node | string)[]): HTMLElement {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.append(...children);
+    return node;
+  }
+
+  // Relative Adressen sind erlaubt, sonst zählt nur http: oder https:.
+  isWebAddress(address: string): boolean {
+    try {
+      return ['http:', 'https:'].includes(new URL(address, window.location.href).protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  // Der Text wird an den Fundstellen zerlegt; jeder zweite Teil ist eine Fundstelle.
+  highlightQuery(text: string, query: string): (Node | string)[] {
+    if (!query.trim()) return [text];
+
     const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-    return text.replace(regex, '<mark class="bg-yellow-200 dark:bg-yellow-800 px-1 rounded">$1</mark>');
+    return text.split(regex).map((part, i) =>
+      i % 2 ? this.element('mark', 'bg-yellow-200 dark:bg-yellow-800 px-1 rounded', part) : part);
   }
 
   navigateResults(direction: number) {
@@ -293,7 +325,8 @@ class BlogSearch {
     const results = this.resultsContainer?.querySelectorAll('.search-result');
     if (results && this.selectedIndex >= 0 && this.selectedIndex < results.length) {
       const selectedResult = results[this.selectedIndex] as HTMLAnchorElement;
-      window.location.href = selectedResult.href;
+      // Ohne href wäre .href leer und die Seite lüde neu.
+      if (selectedResult.hasAttribute('href')) window.location.href = selectedResult.href;
     }
   }
 

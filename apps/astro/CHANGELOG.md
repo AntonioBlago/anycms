@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- The search builds its result list from text nodes and only takes over web addresses (2026-12-26,
+  #2166). Looks and operation stay the same, except that a new result list now starts without a
+  marked result. No new dependency, no migration. With an unchanged copy a new build and deploy is
+  enough. With your own copy, take over `src/components/search/SearchModal.astro`.
 - `domutils` under `css-select` is raised from 3.2.2 to 4.1.2 through an npm override (2026-12-26,
   #2167; GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr). The starter needs no change in code. domutils 4
   no longer exports `isTag`, so if your own copy uses `css-select` 6 without its own adapter, it
