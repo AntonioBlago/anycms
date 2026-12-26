@@ -78,6 +78,15 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
 
 ### Unreleased
 
+- Astro, security update (#2167): `domutils` under `css-select` is raised from
+  3.2.2 to 4.1.2 through an npm override (GHSA-42h4-gpjh-8xhf,
+  GHSA-67qx-9g9r-35qr). The starter needs no change in code. domutils 4 no
+  longer exports `isTag`, so if your own copy uses `css-select` 6 without its
+  own adapter, it fails with `adapter.isTag is not a function`; pass your own
+  `adapter` option. The override goes away once svgo uses `css-select` 7. With
+  your own copy, take over both the override in `apps/astro/package.json` and
+  `package-lock.json`.
+
 - Astro and Next.js encode JSON-LD safely (#1649). All ld+json blocks go through `jsonLdText`, new
   file `jsonld.ts` in both apps, so a value such as a post title can no longer end the script block;
   search engines read the same data as before. No new dependency, no migration. With your own copy:
