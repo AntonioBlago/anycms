@@ -54,5 +54,10 @@
   },
   "engines": {
     "node": ">=22.23.4"
+  },
+  "overrides": {
+    "css-select": {
+      "domutils": "^4.1.0"
+    }
   }
 }
