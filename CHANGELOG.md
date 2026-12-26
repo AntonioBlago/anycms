@@ -84,7 +84,10 @@ Details: [apps/wordpress/README.md](apps/wordpress/README.md).
   Astro, take over `src/lib/jsonld.ts` and replace `JSON.stringify(` with `jsonLdText(` in every
   ld+json block of `SEOHead.astro`, `StructuredData.astro`, `blog/[slug].astro` and
   `[lang]/blog/[slug].astro`; Next.js, take over `lib/jsonld.ts` and replace
-  `__html: JSON.stringify(` with `__html: jsonLdText(` in `app/[...pfad]/page.tsx`. Change your own
+  `__html: JSON.stringify(` with `__html: jsonLdText(` in `app/[...pfad]/page.tsx`. In both apps,
+  also add `import { jsonLdText } from '…/lib/jsonld';` (path relative to the file) in each changed
+  file: `../lib/jsonld` in `StructuredData.astro`, `../../lib/jsonld` in `SEOHead.astro`,
+  `blog/[slug].astro` and `page.tsx`, `../../../lib/jsonld` in `[lang]/blog/[slug].astro`. Change your own
   ld+json blocks the same way. Check with
   `node --experimental-strip-types --no-warnings --test test/jsonld.test.mjs` in the app folder
   (copy `test/jsonld.test.mjs` along).
