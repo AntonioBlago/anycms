@@ -1,4 +1,5 @@
 ---
+import { jsonLdText } from '../../lib/jsonld';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import { formatDate, calculateReadingTime, extractHeadings, extractFAQ, extractReviews, slugify } from '../../lib/utils';
 import PostCard from '../../components/blog/PostCard.astro';
@@ -291,7 +292,7 @@ const articleData = {
   </div>
 
   <!-- Article Schema for SEO -->
-  <script type="application/ld+json" set:html={JSON.stringify({
+  <script type="application/ld+json" set:html={jsonLdText({
     "@context": "https://schema.org",
     "@type": "BlogPosting",
     "headline": post.data.title,
@@ -326,7 +327,7 @@ const articleData = {
   })} />
 
   <!-- FAQ Schema for common blog post questions -->
-  <script type="application/ld+json" set:html={JSON.stringify({
+  <script type="application/ld+json" set:html={jsonLdText({
     "@context": "https://schema.org",
     "@type": "FAQPage",
     "mainEntity": [
@@ -367,7 +368,7 @@ const articleData = {
 
   <!-- HowTo Schema for tutorial posts -->
   {headings.filter(h => h.depth === 2).length >= 2 && (
-    <script type="application/ld+json" set:html={JSON.stringify({
+    <script type="application/ld+json" set:html={jsonLdText({
       "@context": "https://schema.org",
       "@type": "HowTo",
       "name": post.data.title,

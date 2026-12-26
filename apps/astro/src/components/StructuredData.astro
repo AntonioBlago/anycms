@@ -1,4 +1,5 @@
 ---
+import { jsonLdText } from '../lib/jsonld';
 import { SITE_CONFIG } from '../data/site-config';
 
 export interface Props {
@@ -125,4 +126,4 @@ if (type === 'website' || type === 'blog') {
 }
 ---
 
-<script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
+<script type="application/ld+json" set:html={jsonLdText(structuredData)} />

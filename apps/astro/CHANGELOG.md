@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- JSON-LD is encoded safely (2026-12-26, #1649): all ld+json blocks go through `jsonLdText` in
+  `src/lib/jsonld.ts`, which writes `<`, `>`, `&`, U+2028 and U+2029 as `\u003c` and so on. A value
+  such as a post title can no longer end the script block; search engines read the same data as
+  before. With an unchanged copy a new build and deploy is enough. With your own copy, take over
+  `src/lib/jsonld.ts` and replace `JSON.stringify(` with `jsonLdText(` in every ld+json block of
+  `SEOHead.astro`, `StructuredData.astro`, `blog/[slug].astro` and `[lang]/blog/[slug].astro`, and
+  add `import { jsonLdText } from '…/lib/jsonld';` (path relative to the file) in each changed file:
+  `../lib/jsonld` in `StructuredData.astro`, `../../lib/jsonld` in `SEOHead.astro` and
+  `blog/[slug].astro`, `../../../lib/jsonld` in `[lang]/blog/[slug].astro`.
+  Change your own ld+json blocks the same way, and always pass an object as the root: a root that
+  has no JSON form throws.
 - Article content is cleaned before output (2026-12-13, #1645): `/blog/<slug>` and
   `/<lang>/blog/<slug>` run the body through `marked` and then through `sanitize-html` with the
   same allowlist Visibly uses on its push path (`src/lib/sanitize-allowlist.json`, a copy of
