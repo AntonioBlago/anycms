@@ -301,8 +301,9 @@ async function test_1649_k2_3_jsonLdAngriff() {
     ['description', meta('description'), BESCHREIBUNG_1649],
   ]) {
     pruefe(`1649 K2.6 ${name} einfach maskiert`, Boolean(roh?.includes('&lt;/script&gt;') && roh.includes('A &amp; B &gt; C')), String(roh));
-    // Der Titel kann dahinter den Namen der Seite tragen.
-    pruefe(`1649 K2.6 ${name} unveraendert`, entitaeten(roh ?? '').startsWith(soll), String(roh));
+    // title, og:title und twitter:title koennen dahinter den Namen der Seite tragen.
+    const wert = entitaeten(roh ?? '');
+    pruefe(`1649 K2.6 ${name} unveraendert`, ['title', 'og:title', 'twitter:title'].includes(name) ? wert.startsWith(soll) : wert === soll, String(roh));
   }
   pruefe('1649 K2.6 Nichts doppelt kodiert', !/&amp;(lt|gt|amp);/.test(seite));
   pruefe('1649 K2.6 Genau ein h1', (seite.match(/<h1\b/g) ?? []).length === 1);

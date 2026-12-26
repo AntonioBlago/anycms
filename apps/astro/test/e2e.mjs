@@ -4951,8 +4951,10 @@ function pruefeMaskierung1649(seite, w, pfad) {
     assert.ok(inhalt
       ? roh.includes('&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;') && roh.includes('A &amp; B &gt; C')
       : roh.includes('A &amp; B'), `k1.9: ${pfad} ${name} nicht einfach maskiert: ${roh}`);
-    // title und og:title tragen dahinter den Namen der Seite.
-    assert.ok(dekodiert1649(roh).trim().startsWith(soll), `k1.9: ${pfad} ${name} verändert: ${roh}`);
+    // title, og:title und twitter:title tragen dahinter den Namen der Seite, die anderen nichts.
+    const wert = dekodiert1649(roh);
+    assert.ok(['title', 'og:title', 'twitter:title'].includes(name) ? wert.trim().startsWith(soll) : wert === soll,
+      `k1.9: ${pfad} ${name} verändert: ${roh}`);
   }
   assert.doesNotMatch(seite, /&amp;(lt|gt|amp);/, `k1.9: ${pfad} doppelt kodiert`);
 }
