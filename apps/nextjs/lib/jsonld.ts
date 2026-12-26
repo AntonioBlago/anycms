@@ -1,5 +1,5 @@
 /**
- * JSON für `<script type="application/ld+json">` (#1649). `JSON.stringify` lässt
+ * JSON für JSON-LD-Blöcke (#1649). `JSON.stringify` lässt
  * `</script>` stehen und beendet damit den Block; `JSON.parse` liest die
  * Unicode-Escapes wieder als dieselben Zeichen.
  */
