@@ -4926,20 +4926,26 @@ const dekodiert1649 = (s) => s.replace(/&(lt|gt|quot|#34|#39|#x27|amp);/g,
 
 const anzahl1649 = (html, re) => (html.match(re) ?? []).length;
 
-/** Sichtbare Werte und Vorschau: genau einfach maskiert (K1.9, K2.6). */
+/**
+ * Sichtbare Werte und Vorschau: genau einfach maskiert (K1.9). Astro maskiert in
+ * Attributwerten `&` und `"`, lässt `<` und `>` aber stehen. Das ist dort Text;
+ * ob ein Element entsteht, prüft skriptElemente.
+ */
 function pruefeMaskierung1649(seite, w, pfad) {
   const meta = (name) => seite.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`))?.[1];
   for (const [name, roh, soll] of [
     ['title', seite.match(/<title>([\s\S]*?)<\/title>/)?.[1], w.titel],
-    ['h1', seite.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1], w.titel],
+    ['h1', seite.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1].trim(), w.titel],
     ['og:title', meta('og:title'), w.titel],
     ['twitter:title', meta('twitter:title'), w.titel],
     ['description', meta('description'), w.beschreibung],
     ['og:description', meta('og:description'), w.beschreibung],
   ]) {
     assert.ok(roh !== undefined, `k1.9: ${pfad} ohne ${name}`);
-    assert.ok(roh.includes('&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;') && roh.includes('A &amp; B &gt; C'),
-      `k1.9: ${pfad} ${name} nicht einfach maskiert: ${roh}`);
+    const inhalt = name === 'title' || name === 'h1';
+    assert.ok(inhalt
+      ? roh.includes('&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;') && roh.includes('A &amp; B &gt; C')
+      : roh.includes('A &amp; B'), `k1.9: ${pfad} ${name} nicht einfach maskiert: ${roh}`);
     // title und og:title tragen dahinter den Namen der Seite.
     assert.ok(dekodiert1649(roh).trim().startsWith(soll), `k1.9: ${pfad} ${name} verändert: ${roh}`);
   }
@@ -4967,11 +4973,11 @@ async function test_1649_k1_4_jsonLdAngriff(SITE) {
     };
     ab('</html>', ab('</article>', ab('Text zwei.', ab('<div class="prose-custom"', ab('<h1', 0)))));
 
-    assert.doesNotMatch(seite, /<script\b[^>]*>\s*alert\(1\)/i, `k1.4b: ${pfad} enthält ein eingeschleustes Skript`);
-    assert.equal(anzahl1649(seite, /<script\b/gi), anzahl1649(zwilling, /<script\b/gi), `k1.4c: ${pfad} Zahl der script-Tags`);
+    const skripte = skriptElemente(seite);
+    assert.ok(!skripte.some((x) => /^\s*alert\(1\)/.test(x.code)), `k1.4b: ${pfad} enthält ein eingeschleustes Skript`);
+    assert.equal(skripte.length, skriptElemente(zwilling).length, `k1.4c: ${pfad} Zahl der script-Elemente`);
 
-    const bloecke = [...seite.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)]
-      .map((m) => JSON.parse(m[1]));
+    const bloecke = skripte.filter((x) => x.attribute.includes('application/ld+json')).map((x) => JSON.parse(x.code));
     const vom = (typ) => bloecke.filter((b) => b['@type'] === typ);
     const artikel = vom('BlogPosting');
     assert.ok(artikel.length > 0, `k1.4e: ${pfad} ohne BlogPosting`);
