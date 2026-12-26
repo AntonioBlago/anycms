@@ -4897,11 +4897,13 @@ async function lauf1645(PORT) {
  */
 const P1649 = '</script><script>alert(1)</script>';
 const Q1649 = 'A & B > C';
+// Zweiter Wert: beginnt mit Anführungszeichen und spitzer Klammer (Titel und Beschreibung).
+const B1649 = '"><script>alert(1)</script>';
 
-function werte1649(p) {
+function werte1649(p, b = p) {
   return {
-    titel: `${p} ${Q1649}`,
-    beschreibung: `Beschreibung ${p} ${Q1649}`,
+    titel: `${p} ${Q1649} ${b}`,
+    beschreibung: `Beschreibung ${p} ${Q1649} ${b}`,
     tag: p,
     frage: `Frage ${p}?`,
     antwort: `Antwort ${p} Ende`,
@@ -4925,6 +4927,9 @@ const dekodiert1649 = (s) => s.replace(/&(lt|gt|quot|#34|#39|#x27|amp);/g,
   (_, n) => ({ lt: '<', gt: '>', quot: '"', '#34': '"', '#39': "'", '#x27': "'", amp: '&' })[n]);
 
 const anzahl1649 = (html, re) => (html.match(re) ?? []).length;
+
+// Attributwerte leeren, damit die Textsuche dort stehenden Text nicht als Element zählt.
+const ohneWerte1649 = (html) => html.replace(/="[^"]*"/g, '=""');
 
 /**
  * Sichtbare Werte und Vorschau: genau einfach maskiert (K1.9). Astro maskiert in
@@ -4953,7 +4958,7 @@ function pruefeMaskierung1649(seite, w, pfad) {
 }
 
 async function test_1649_k1_4_jsonLdAngriff(SITE) {
-  const w = werte1649(P1649);
+  const w = werte1649(P1649, B1649);
   for (const praefix of ['', '/de']) {
     const pfad = `${praefix}/blog/jsonld-angriff`;
     const antwort = await fetch(`${SITE}${pfad}`);
@@ -4976,6 +4981,9 @@ async function test_1649_k1_4_jsonLdAngriff(SITE) {
     const skripte = skriptElemente(seite);
     assert.ok(!skripte.some((x) => /^\s*alert\(1\)/.test(x.code)), `k1.4b: ${pfad} enthält ein eingeschleustes Skript`);
     assert.equal(skripte.length, skriptElemente(zwilling).length, `k1.4c: ${pfad} Zahl der script-Elemente`);
+    assert.doesNotMatch(ohneWerte1649(seite), /<script\b[^>]*>\s*alert\(1\)/i, `k1.4b: ${pfad} Textsuche`);
+    assert.equal(anzahl1649(ohneWerte1649(seite), /<script\b/gi), anzahl1649(ohneWerte1649(zwilling), /<script\b/gi),
+      `k1.4c: ${pfad} Textsuche`);
 
     const bloecke = skripte.filter((x) => x.attribute.includes('application/ld+json')).map((x) => JSON.parse(x.code));
     const vom = (typ) => bloecke.filter((b) => b['@type'] === typ);
@@ -5002,7 +5010,7 @@ async function lauf1649(PORT) {
   try {
     postsDir = await mkdtemp(path.join(tmpdir(), 'anycms-astro-1649-'));
     await mkdir(path.join(postsDir, 'de'));
-    await mdx1649(postsDir, 'jsonld-angriff', werte1649(P1649));
+    await mdx1649(postsDir, 'jsonld-angriff', werte1649(P1649, B1649));
     await mdx1649(postsDir, 'jsonld-zwilling', werte1649('harmlos'));
     server = spawn(process.execPath, ['./dist/server/entry.mjs'], {
       env: { ...process.env, HOST: '127.0.0.1', PORT: String(PORT), SITE_URL: SITE, POSTS_DIR: postsDir, ARTICLE_STORE: '' },

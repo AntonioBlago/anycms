@@ -269,8 +269,9 @@ async function test_1645_k2_9_mobilOhneUeberlauf(startseite) {
 
 // ── Karte 1649: Angriffswerte im JSON-LD (K2.3, K2.6) ──────────────────────
 const P1649 = '</script><script>alert(1)</script>';
-const TITEL_1649 = `${P1649} A & B > C`;
-const BESCHREIBUNG_1649 = `Beschreibung ${P1649} A & B > C`;
+const B1649 = '"><script>alert(1)</script>';
+const TITEL_1649 = `${P1649} A & B > C ${B1649}`;
+const BESCHREIBUNG_1649 = `Beschreibung ${P1649} A & B > C ${B1649}`;
 
 async function test_1649_k2_3_jsonLdAngriff() {
   ARTIKEL_1645[1649] = {
