@@ -5198,6 +5198,7 @@ async function test_2166_k1_3_adressen({ skript, index }) {
   const faelle = [
     ['/blog/relativ', true], ['http://bilder.example.de/a', true], ['https://bilder.example.de/a', true],
     ['probe:x', false], [' Probe:x', false], ['http://[', false],
+    ['muster:x', false],
   ];
   const posts = [...faelle.map(([adresse], i) => ({ ...index[0], title: `Adresse ${i}`, featured: false, url: adresse, heroImage: adresse })),
     { ...index[0], title: 'Adresse ohne Bild', featured: false, url: '/blog/ohne-bild', heroImage: '' }];
@@ -5258,6 +5259,12 @@ async function test_2166_k1_4_bedienung({ skript }) {
   assert.deepEqual(lauf.markiert(), [9], 'K1.4: Pfeil auf springt ans Ende');
   lauf.taste('ArrowDown');
   assert.deepEqual(lauf.markiert(), [0], 'K1.4: Pfeil ab springt an den Anfang');
+  lauf.taste('ArrowUp');
+  assert.deepEqual(lauf.markiert(), [9], 'K1.4: Pfeil auf vom ersten Treffer springt ans Ende');
+  lauf.taste('ArrowUp');
+  assert.deepEqual(lauf.markiert(), [8], 'K1.4: Pfeil auf');
+  lauf.taste('ArrowDown');
+  lauf.taste('ArrowDown');
   lauf.taste('ArrowDown');
   assert.deepEqual(lauf.markiert(), [1], 'K1.4: Pfeil ab');
   lauf.taste('Enter');
@@ -5329,6 +5336,8 @@ async function lauf2166(PORT, pruefungen = [test_2166_k1_1_trefferNurText, test_
     const probe = await sucheImBrowser2166(skript, index);
     probe.tippe('Trefferprobe');
     assert.equal(probe.treffer().length, 2, 'K1.5: eine Suche, die treffen muss, hat nicht zwei Treffer');
+    assert.match(await (await fetch(`${SITE}/blog`)).text(),
+      /id="search-no-results"(?:(?!id="search-results-container")[\s\S])*?>No results found</, 'K1.4: Hinweis „No results found“ fehlt');
 
     for (const pruefung of pruefungen) await pruefung({ skript, index });
     console.log('E2E Lauf 2166 bestanden: Trefferliste der Suche aus Textknoten, Hervorhebung wörtlich, nur Web-Adressen, Bedienung und Struktur wie bisher');
