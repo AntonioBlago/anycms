@@ -596,6 +596,12 @@ That is not decoration. These tests caught, on their first run:
 
 ---
 
+## Work with me
+
+I am a freelance SEO consultant working on visibility in Google and AI search.
+
+[SEO freelancer](https://www.antonioblago.com/freelancer/seo)
+
 ## License
 
 MIT. Use it, fork it, sell what you build with it.
